@@ -1,4 +1,4 @@
-import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226e";
+import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226f";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -473,6 +473,7 @@ $("new").addEventListener("click", () => {
   screen("open");
 });
 
+$("url-clear").addEventListener("click", () => { $("url").value = ""; $("url").focus(); });     // ready to paste the next one
 $("recent-clear").addEventListener("click", () => { store([]); recent([]); });
 
 $("cast-url").textContent = location.origin + "/api/v1/cast";
