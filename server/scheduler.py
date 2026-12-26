@@ -19,6 +19,9 @@ IN_HAND = {"token": 0.18, "recognition": 0.35, "preparation": 0.8}
 TURN = 0.25              # more of it where one phrase ends and the voice has to take up the next
 DROP_AFTER = 3.0         # a sentence not started this long after its original is dropped (B4)
 QUIET_AFTER = 30.0       # a viewer without speech for this long costs nothing (left connected, video paused)
+# Theater: captions the viewer is about to run out of go before a voice, but a voice must not wait for ever.
+URGENT_ROW = 3           # captions in a row, however urgent, while a voice waits
+VOICE_WAIT = 8.0         # seconds a voice may have waited, or have left until it is due, while captions can still wait a little
 RTF_AGE = 600.0          # older speed samples say nothing about now
 
 # Priors measured on this M1 Max in P0 (docs/P0.md); replaced by live p95 values.
@@ -73,6 +76,7 @@ class Scheduler:
         self.rtf = {k: deque(maxlen=50) for k in PRIOR_RTF}
         self._busy: deque[tuple[float, float]] = deque()
         self.background: deque = deque()     # reading ahead for the theater: whenever nothing live is waiting
+        self._row = 0                        # urgent captions in a row that went before a waiting voice
         self.stopped = False
         self.frozen = False                  # overloaded: no new voice
 
@@ -256,6 +260,20 @@ class Scheduler:
                 return lane
         return None
 
+    def _voice(self, priority: int):
+        """The first theater voice that waits; the sentence in progress is in front."""
+        return next((j for j in self.background if j.voice and j.priority == priority), None)
+
+    def _next_background(self):
+        """The first of the most important ones; captions a viewer is about to run out of go in between a sentence.
+        `urgent` 2: they may be gone any moment; 1: soon."""
+        job = min(self.background, key=lambda j: (j.priority, -j.urgent), default=None)
+        if job is None or not job.urgent or (voice := self._voice(job.priority)) is None:
+            return job
+        now = self.clock()
+        due = now - voice.queued > VOICE_WAIT or voice.due - now < VOICE_WAIT
+        return voice if self._row >= URGENT_ROW or (due and job.urgent < 2) else job
+
     def _pick(self):
         if self.control:
             return ("control", None, self.control.popleft())
@@ -271,14 +289,14 @@ class Scheduler:
             if lane.active is None:
                 lane.active = lane.speech.popleft()
             return ("speech", lane, lane.active)
-        # The first of the most important ones; captions a viewer is about to run out of go in between a sentence.
-        job = min(self.background, key=lambda j: (j.priority, not j.urgent), default=None)
+        job = self._next_background()
         # A guess at what a guest is about to have said comes after everything the owner is waiting for.
         if lane := self._rotate(self.lanes, lambda l: l.partial and (job is None or l.priority <= job.priority)):
             guess, lane.partial = lane.partial, None
             return ("partial", lane, guess)
         if job:
             self.background.remove(job)
+            self._row = self._row + 1 if job.urgent and self._voice(job.priority) else 0
             return ("background", None, job)
         return None
 

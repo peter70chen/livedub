@@ -48,6 +48,7 @@ PARK = 30.0                          # a decoder nobody has read from for that l
 CATCH_UP = 4.0                       # a viewer this little ahead of the reader is not worth a new decoder
 GRACE, REAP = 0.3, 2.0               # seconds a program has to end by itself, and to be gone once it is killed
 VOICE_RATE = 24000
+MAKING, REST = 0.4, 0.35             # seconds of work per second of voice, at best; the page starts no voice with less left
 TUNING = Tuning(end_silence=0.32, soft_cap=6.0, hard_cap=10.0, soft_gap=0.2)     # there is time for whole sentences
 WATCHING, GUEST_IDLE, PREFETCH = 15.0, 180.0, 120.0
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
@@ -524,10 +525,12 @@ class Job:
     def ready_until(self) -> float:
         return self.timeline.gap(self.position)
 
-    def _thin(self) -> bool:
-        """May the captions run out? What is ready grows by whole sentences, so one of them may be all there is left.
+    def _thin(self) -> int:
+        """May the captions run out? 2: any moment, 1: soon.
+        What is ready grows by whole sentences, so one of them may be all there is left.
         Before the start the first voice is waited for as well, and the captions must not push it back."""
-        return self.ready_until < self.position + READY + (0 if self.state == "preparing" else LONGEST)
+        lead = self.ready_until - self.position
+        return 2 if lead < READY else 1 if lead < READY + LONGEST and self.state != "preparing" else 0
 
     def _enough(self) -> bool:
         end = self.media.duration or float("inf")
@@ -756,11 +759,16 @@ class Job:
             run.context = [*run.context, (text, zh)][-CONTEXT:]
 
     # -- voice --------------------------------------------------------------
+    def _in_time(self, c: Cue, making: float = MAKING) -> bool:
+        """Would its voice still be heard, or be over before it is made?"""
+        spent = making * (c.end - c.start) if self.playing else 0
+        return self.position + spent < c.end - (REST if spent else 0)
+
     def _next_silent(self) -> Cue | None:
         for c in self.timeline.cues:
             if c.start > self.position + VOICE_AHEAD:
                 return None
-            if c.end > self.position and not c.seconds and c.tries < 3:
+            if not c.seconds and c.tries < 3 and self._in_time(c):
                 near = c.start < self.position + READY
                 return c if near or self.ready_until > self.position + READY else None      # captions first
         return None
@@ -772,19 +780,21 @@ class Job:
                 await self._pause(0.3)
                 continue
 
-            def steps(text=cue.zh):
+            def steps(cue=cue):
                 parts = []
-                for sound in self.worker.engine.speak(text):
+                for sound in self.worker.engine.speak(cue.zh):
+                    if not self._in_time(cue, 0):          # the viewer has passed it, or jumped: the next one needs the time
+                        return None
                     parts.append(sound)
                     yield
                 return b"".join(parts)
             try:
-                pcm = await self.worker.background(steps(), self.guest, self.voice)
+                pcm = await self.worker.background(steps(), self.guest, self.voice, within=cue.start - self.position)
             except Exception:                    # noqa: BLE001 - this sentence stays a caption
                 self.worker.count("theater_voice_errors")
                 pcm = b""
-            if pcm is None:                      # a live voice was using the model
-                await asyncio.sleep(0.5)
+            if pcm is None:                      # a live voice was using the model, or it is not needed any more
+                await asyncio.sleep(0.5 if self._in_time(cue, 0) else 0)
             elif pcm and self._store(cue, pcm):
                 self.timeline.voiced(cue, len(pcm) / 2 / VOICE_RATE)
             else:

@@ -126,20 +126,20 @@ class RecoveryTests(Stalls):
     async def test_captions_are_urgent_only_when_the_viewer_is_about_to_run_out(self):
         asked, background = [], self.b.worker.background
 
-        async def note(steps, guest, voice=None, urgent=False):
+        async def note(steps, guest, voice=None, urgent=0, **more):
             asked.append((urgent, j.ready_until - j.position))
-            return await background(steps, guest, voice, urgent)
+            return await background(steps, guest, voice, urgent, **more)
         self.b.worker.background = note
         j = self.job(Playing(talk(20)))
         await self.b.until(lambda: j.ready_until >= 30)
-        self.assertTrue(all(u == (lead < theater.READY) for u, lead in asked[1:]))       # the first one loads the voice
-        self.assertEqual({u for u, _ in asked}, {True, False})
+        self.assertTrue(all(u == 2 * (lead < theater.READY) for u, lead in asked[1:]))       # the first one loads the voice
+        self.assertEqual({u for u, _ in asked}, {2, 0})
         j.state = "ready"                        # it plays: what is left must outlast a sentence that is not over yet
         asked.clear()
         j.sync(25, True)
         await self.b.until(lambda: j.ready_until >= 55)
-        self.assertTrue(all(u == (lead < theater.READY + theater.LONGEST) for u, lead in asked))
-        self.assertEqual({u for u, _ in asked}, {True, False})
+        self.assertTrue(all(u == (lead < theater.READY) + (lead < theater.READY + theater.LONGEST) for u, lead in asked))
+        self.assertLessEqual({1, 0}, {u for u, _ in asked})
 
     async def test_a_silent_connection_is_given_up_and_read_again(self):
         self.set(SILENT=0.3)

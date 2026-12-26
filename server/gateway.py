@@ -6,8 +6,13 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import math
+import os
+import re
 import secrets
 import shutil
+import time
+from collections import deque
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -20,6 +25,32 @@ from .scheduler import MAX_VOICE
 from .theater import LANGUAGES, Job, YouTube, missing_tools, video_id
 from .webpush import Push
 
+# What a page may report about its player. Only these, only in these forms: no room for an address, a title or a name.
+def _one_of(*words):
+    return lambda v: v if v in words else None
+
+
+def _like(pattern: str):
+    return lambda v: v if isinstance(v, str) and re.fullmatch(pattern, v) else None
+
+
+def _number(v):
+    return round(float(v), 2) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) < 1e8 else None
+
+
+def _flag(v):
+    return v if isinstance(v, bool) else None
+
+
+TELEMETRY = {
+    "build": _like(r"[0-9]{8}[a-z]{0,2}"), "job": _like(r"[0-9a-f]{16}"),
+    "event": _one_of("hold_enter", "hold_exit", "play_refused", "reload", "recovery_cap", "audio_interrupted", "js_error", "page_visible"),
+    "vis": _one_of("visible", "hidden", "prerender"), "t": _number, "paused": _flag, "readyState": _number,
+    "audioState": _one_of("none", "running", "suspended", "interrupted", "closed"), "readyUntil": _number, "lead": _number,
+    "keeper": _one_of("idle", "hold", "resume", "tap"), "heldMs": _number, "wantedPlaying": _flag, "reloadCount": _number,
+    "err": _like(r"(play|speak|show|hold|window|promise):[A-Za-z]{1,32}"),
+}
+TELEMETRY_BODY, TELEMETRY_RATE, TELEMETRY_LOG = 2048, 30, 1_000_000      # bytes, lines a minute for each device, bytes
 BASE = 1 << 31                       # connection numbers of the relay stay below this
 SUBPROTOCOL = "yt-translate.v1"
 COOKIE, YEAR = "ld_session", 365 * 86400
@@ -77,6 +108,7 @@ class Gateway:
         self.cast: dict[str, str] = {}           # device -> the video it was sent last
         self.push = Push(self.root / "run")
         self._sending: set[asyncio.Task] = set()
+        self._told: dict[str, deque] = {}        # device -> when it reported something about its player
         self._next = BASE
         self._closing: set[asyncio.Task] = set()
         self.http: aiohttp.ClientSession | None = None
@@ -148,6 +180,7 @@ class Gateway:
             web.get("/api/v1/push/key", self.push_key),
             web.post("/api/v1/push/subscribe", self.push_subscribe), web.delete("/api/v1/push/subscribe", self.push_unsubscribe),
             web.post("/api/v1/cast", self.submit_cast), web.get("/api/v1/cast", self.latest_cast),
+            web.post("/api/v1/theater/telemetry", self.telemetry), web.get("/api/v1/theater/version", self.version),
             web.post("/api/v1/theater/jobs", self.submit), web.get(job, self.status), web.delete(job, self.delete),
             web.post(job + "/sync", self.sync), web.get(job + "/cues.json", self.cues), web.get(job + "/captions.vtt", self.vtt),
             web.get(job + "/video", self.video), web.get(job + "/audio/{cue:[0-9]+}.wav", self.audio),
@@ -383,6 +416,40 @@ class Gateway:
             self.worker.preempt_guests()
         return web.json_response(job.status(int(body.get("since") or 0)))
 
+    async def version(self, request: web.Request) -> web.Response:
+        """Of the page this server gives out; the page itself shows the one it is running."""
+        found = re.search(r"app\.js\?v=(\w+)", (WEB / "index.html").read_text())
+        return web.json_response({"build": found[1] if found else ""})
+
+    async def telemetry(self, request: web.Request) -> web.Response:
+        """One line in logs/gateway.log about a player in trouble: which state, never which video or whose."""
+        i = self._invite(request)
+        if (request.content_length or TELEMETRY_BODY + 1) > TELEMETRY_BODY:
+            return refuse(413, "too_large")
+        body, now = await self._body(request), time.monotonic()
+        told = self._told.setdefault(i.id, deque())
+        while told and now - told[0] > 60:
+            told.popleft()
+        if len(told) >= TELEMETRY_RATE:
+            return refuse(429, "rate_limited")
+        fields = {k: v for k, form in TELEMETRY.items() if (v := form(body.get(k))) is not None}
+        if "event" not in fields:
+            raise ValueError("unknown event")
+        told.append(now)
+        self._write_down({"ts": round(time.time(), 3), **fields})
+        return web.Response(status=204)
+
+    def _write_down(self, line: dict) -> None:
+        path = self.root / "logs/gateway.log"
+        try:
+            path.parent.mkdir(exist_ok=True)
+            if path.exists() and path.stat().st_size > TELEMETRY_LOG:
+                path.replace(path.with_suffix(".log.1"))
+            with open(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "w") as f:
+                f.write(json.dumps(line) + "\n")
+        except OSError:
+            self.worker.count("telemetry_lost")
+
     async def delete(self, request: web.Request) -> web.Response:
         self.remove(self._job(request).id)
         return web.json_response({})
@@ -460,6 +527,7 @@ class Gateway:
 
     def _revoked(self, i: Invite, reason: str) -> None:
         self.push.unsubscribe(i.id)
+        self._told.pop(i.id, None)
         code, why = REVOKED[reason]
         for conn, r in list(self.remotes.items()):
             if r.invite is i:

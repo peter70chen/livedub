@@ -12,12 +12,12 @@
 <link rel="manifest" href="/theater/manifest.json">
 <link rel="apple-touch-icon" href="/theater/icon-180.png">
 <link rel="icon" href="/theater/icon-192.png">
-<link rel="stylesheet" href="/theater/style.css?v=20261226m">
-<script type="module" src="/theater/app.js?v=20261226m"></script>
+<link rel="stylesheet" href="/theater/style.css?v=20261226n">
+<script type="module" src="/theater/app.js?v=20261226n"></script>
 </head>
 <body data-screen="loading">
 <header class="bar">
-  <strong>LiveDub <span>劇院模式</span></strong>
+  <strong>LiveDub <span>劇院模式</span><small id="build" aria-label="版本"></small></strong>
   <button id="new" class="quiet" hidden>換一部影片</button>
   <button id="help-open" class="quiet">iPhone 捷徑</button>
 </header>
@@ -55,7 +55,7 @@
           <option value="taiwan_f">自然女聲</option><option value="taiwan_m">自然男聲</option><option value="meijia">美佳（最省資源）</option><option value="off">只看字幕</option>
         </select></label>
     </div>
-    <button class="main">開始</button>
+    <button type="submit" id="open-submit" class="main">開始</button>
   </form>
   <p class="error" id="open-error" role="alert"></p>
   <section id="recent" aria-labelledby="recent-title" hidden>

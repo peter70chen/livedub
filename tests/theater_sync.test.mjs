@@ -210,11 +210,12 @@ test("a picture that freezes while playing is loaded anew, on a slow line less a
   assert.deepEqual([p.reloads, p.label], [1, ""]);
   const k = new Keeper(), at = [];
   for (let now = 0; now < 200000; now += 100) if (k.step({ t: 9, ready: 90, duration: 483, paused: false, now }) === "reload") at.push(now);
-  assert.ok(at.length === 4 && at[3] - at[2] > at[2] - at[1] && at[2] - at[1] > at[1] - at[0], String(at));
+  assert.ok(at.length === 3 && at[2] - at[1] > at[1] - at[0] && at[1] - at[0] > at[0], String(at));       // and not for ever
+  assert.deepEqual([k.needsTap, k.busy], [true, false]);
 });
 
 test("our own version is found in the page and in the address of the module", () => {
-  assert.equal(version('<script type="module" src="/theater/app.js?v=20261226m"></script>'), "20261226m");
-  assert.equal(version("https://example.org/theater/app.js?v=20261226m"), "20261226m");
+  assert.equal(version('<script type="module" src="/theater/app.js?v=20261226n"></script>'), "20261226n");
+  assert.equal(version("https://example.org/theater/app.js?v=20261226n"), "20261226n");
   assert.equal(version("<html>offline</html>"), "");
 });

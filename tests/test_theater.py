@@ -257,6 +257,30 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await asyncio.wait_for(voice, 2), "spoken")       # and the sentence is not lost
             self.assertEqual(order.index("caption") < 60, urgent)
 
+    async def test_no_voice_is_made_for_what_is_over(self):
+        j = Job(self.b.worker, FakeMedia(talk(1)), "j", "owner", "i", False, voice="kokoro")
+        add = lambda a, b: j.timeline.add(a, b, "x", "字")                       # noqa: E731
+        add(0, 5)
+        ending, now = add(5, 8.6), add(8.6, 12)
+        add(12, 15)
+        j.timeline.cover(0, 40)
+        j.position, j.playing = 8.0, True
+        self.assertFalse(j._in_time(ending))     # it would be ready when the sentence is over
+        self.assertIs(j._next_silent(), now)
+        j.position = 14.0
+        self.assertIsNone(j._next_silent())
+        j.position, j.playing = 8.0, False       # paused: there is time for all of it
+        self.assertIs(j._next_silent(), ending)
+
+    async def test_a_voice_the_viewer_has_passed_is_dropped_halfway(self):
+        self.b.engine.chunks, self.b.engine.delay = 200, 0.005
+        j = self.job(talk(3))
+        await self.b.until(lambda: j.timeline.cues and self.b.worker._aloud and any(c[0] == "speak" for c in self.b.engine.calls))
+        first = j.timeline.cues[0]
+        j.sync(first.end + 0.5, True)
+        await self.b.until(lambda: sum(c[0] == "speak" for c in self.b.engine.calls) > 1, 0.8)       # all of it takes a second
+        self.assertEqual((first.seconds, first.tries), (0, 0))   # and can be made when the viewer goes back
+
     async def test_cancelled_work_leaves_nothing_behind(self):
         w, ended = self.b.worker, []
 

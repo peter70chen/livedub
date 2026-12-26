@@ -89,71 +89,102 @@ export function mustWait(t, readyUntil, duration, held) {
 }
 
 const GIVE_UP = 20000, NUDGE = 8000;            // ms: better without a translation than not at all; ask the server again
-const AGAIN = 2000, REFUSED = 10;               // ms between two requests to play, and how many before only a tap helps
-const FROZEN = 12000, FROZEN_MOST = 96000;      // ms a picture that should move stands still before it is loaded anew
-const SLEPT = 2000;                             // ms between two steps: the page was asleep, which proves nothing
+const AGAIN = 2000;                             // ms between two requests to play
+export const MAX_TRIES = 9, MAX_RELOADS = 3;    // after that only the viewer can help; nothing goes on for ever
+const HEALTHY = 3;                              // seconds the picture must have run before the two begin anew
+const FROZEN = 12000, LOADING = 20000, SLOWER = 8000;      // ms a picture stands still before it is loaded anew; more each time
+const FROZEN_MOST = 96000;                      // ms, even if data still arrives
+const SLEPT = 2000;                             // ms: more than that between two steps was sleep, which proves nothing
 
 /**
  * Stops the picture until the translation is there, and sees to it that it moves again. Asking a video to play is not
- * enough: iOS may refuse, or accept and not move. Whoever stopped it must ask until `t` really changes, because nothing
- * else will; and the server, which hears that the viewer stands still, rightly stops working.
+ * enough: iOS may refuse, or accept and not move. So it is asked until `t` really changes, but only so many times; then
+ * the viewer has to tap. Only for a viewer who wants to watch: whoever pauses calls reset(), and step() no more.
  *
  * step() is given the state of the player and returns what to do: "pause", "play", "report" (to the server),
- * "reload" (the video, at the same moment) or "".
+ * "reload" (the video, at the same moment), "tap" (stop everything and ask the viewer) or "".
+ * `loading`: the video has just been given its address and has no picture yet; `alive`: data for it is arriving;
+ * `failed`: the player has reported an error.
  */
 export class Keeper {
   constructor() { this.reset(); }
 
   /** Nothing is expected of the player: a new video, or the viewer has decided. */
-  reset() { Object.assign(this, { state: "", since: 0, tried: 0, tries: 0, at: NaN, moved: 0, last: 0, gaveUp: false, patience: FROZEN }); }
+  reset() {
+    Object.assign(this, { state: "", why: "", since: 0, tried: 0, tries: 0, reloads: 0, at: NaN, from: NaN, moved: 0, last: 0, gaveUp: false, paused: false });
+  }
 
-  /** It is stopped, but not by the viewer. */
-  get busy() { return this.state !== ""; }
+  /** It is stopped, but not by the viewer, and will go on by itself. */
+  get busy() { return this.state === "hold" || this.state === "resume"; }
 
-  /** It has just been asked to play at `t`. */
-  resume(t, now) { Object.assign(this, { state: "resume", at: t, since: now, tried: now, moved: now, last: now, tries: 1 }); }
+  /** Only a tap helps, or helps sooner. */
+  get needsTap() { return this.state === "tap" || (this.state === "resume" && this.paused && this.tries > 1); }
 
-  step({ t, ready, duration, paused, now }) {
-    if (now - this.last > SLEPT) this.moved = this.tried = now;
-    this.last = now;
+  /** It has just been asked to play at `t`. What has been tried before still counts. */
+  resume(t, now) { Object.assign(this, { state: "resume", at: t, from: t, since: now, tried: now, moved: now, last: now }); }
+
+  /** The viewer has gone to `t`, which is not the picture moving. */
+  jump(t, now) { Object.assign(this, { at: t, from: t, moved: now, since: now }); }
+
+  /** The end of trying. `why`: "play" if it does not begin, "load" if there is no picture. */
+  giveUp(why) {
+    Object.assign(this, { state: "tap", why });
+    return "tap";
+  }
+
+  step({ t, ready, duration, paused, now, loading = false, alive = false, failed = false }) {
+    if (this.state === "tap") return "";
+    const gap = this.last ? now - this.last : 0;
+    if (!this.last) this.moved = this.since = now;
+    // Slow timers must not keep it from ever noticing, so each step counts, but for no more than SLEPT.
+    const slept = Math.max(0, gap - SLEPT);
+    this.moved += slept;
+    this.since += slept;
+    Object.assign(this, { last: now, paused });
     if (this.gaveUp && ready - t > 4) this.gaveUp = false;
-    const must = !this.gaveUp && mustWait(t, ready, duration, this.state === "hold");
+    const must = !loading && !this.gaveUp && mustWait(t, ready, duration, this.state === "hold");
     if (this.state === "hold") {
       if (!must || now - this.since > GIVE_UP) {
         this.gaveUp = must;
         this.resume(t, now);
         return "play";
       }
+      if (!paused) return "pause";               // somebody else has started it
       if (now - this.tried <= NUDGE) return "";
       this.tried = now;
       return "report";
     }
-    if (Math.abs(t - this.at) > 0.05 || !(this.at >= 0)) {       // it moves, or the viewer has jumped
+    if (!loading && !(Math.abs(t - this.at) <= 0.05)) {          // it moves, or has been moved
+      if (paused || !(t > this.at && t - this.at < 0.0025 * gap + 0.5)) this.from = t;
       [this.at, this.moved] = [t, now];
-      if (!paused) [this.state, this.patience] = ["", FROZEN];
+      if (!paused) this.state = "";
+      if (t - this.from > HEALTHY) this.tries = this.reloads = 0;
     }
     if (must && !paused && !this.busy) {
       Object.assign(this, { state: "hold", since: now, tried: now });
       return "pause";
     }
+    const still = now - this.moved, most = failed ? 2 * AGAIN : (loading ? LOADING : FROZEN) + SLOWER * this.reloads;
     if (paused) {
       this.moved = now;
-      if (!this.busy || this.tries >= REFUSED || now - this.tried < AGAIN) return "";
-    } else if (now - this.moved > this.patience) {
+      if (this.state !== "resume" || now - this.tried < AGAIN) return "";
+      if (this.tries >= MAX_TRIES) return this.giveUp("play");
+    } else if (still > most && (failed || !alive || still > FROZEN_MOST)) {
+      if (this.reloads >= MAX_RELOADS) return this.giveUp("load");
+      this.reloads++;
       this.moved = now;
-      this.patience = Math.min(2 * this.patience, FROZEN_MOST);  // a slow line must get the time to load it
       return "reload";
-    } else if (!this.busy || now - this.tried < AGAIN) return "";
+    } else if (this.state !== "resume" || loading || this.tries >= MAX_TRIES || now - this.tried < AGAIN) return "";
     this.tried = now;
     this.tries++;
     return "play";
   }
 
   /** What the viewer is told. */
-  label(paused) {
+  label() {
     if (this.state === "hold") return "翻譯補讀中…";
-    if (this.state === "resume" && this.tries > 2) return paused ? "請點一下畫面繼續播放" : "影片載入中…";
-    return !paused && this.last - this.moved > AGAIN ? "影片載入中…" : "";
+    if (this.needsTap) return this.why === "load" ? "影片載入失敗，點一下畫面重新載入" : "請點一下畫面繼續播放";
+    return this.last && this.last - this.moved > AGAIN || (this.state === "resume" && this.tries > 1) ? "影片載入中…" : "";
   }
 }
 

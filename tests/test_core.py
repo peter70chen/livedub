@@ -9,7 +9,8 @@ from server import wire
 from server.captions import Assembler, Tail, split_tail, unfinished
 from server.engine import digits, drop_glosses, looks_hallucinated
 from server.guard import GIB, Guard
-from server.scheduler import Lane, Scheduler
+from server.scheduler import URGENT_ROW, Lane, Scheduler
+from server.worker import Background
 from server.vad import RATE, Segmenter
 from tests.fakes import LevelVad, tone
 
@@ -183,6 +184,51 @@ class GuardTests(unittest.TestCase):
         self.mac.level, self.mac.fp = 1, int(15.5 * GIB)
         r = self.step()
         self.assertEqual((r.refuse, r.unload, r.fatal), (True, True, False))
+
+
+class TheaterTurnTests(unittest.TestCase):
+    """Captions a viewer is about to run out of go first, but not for ever."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.s = Scheduler(clock=lambda: self.now)
+
+    def put(self, urgent=0, voice=None, within=1e9, priority=0):
+        job = Background(iter(()), priority, voice, None, urgent, self.now, self.now + within)
+        self.s.put_background(job)
+        return job
+
+    def run_with(self, urgent, steps, seconds=0.0, **voice):
+        """Another urgent caption is there at every turn; the voice always has more steps. True where the voice had its turn."""
+        self.put(voice="taiwan_f", **voice)
+        order = []
+        for _ in range(steps):
+            self.put(urgent)
+            job = self.s._pick()[2]
+            order.append(bool(job.voice))
+            if job.voice:
+                self.s.put_background(job, again=True)
+            self.now += seconds
+        return order
+
+    def test_a_voice_is_not_starved_by_a_thousand_urgent_captions(self):
+        order = self.run_with(2, 1000)
+        self.assertEqual(sum(order), 1000 // (URGENT_ROW + 1))
+        self.assertEqual(order[:URGENT_ROW + 1], [False] * URGENT_ROW + [True])      # captions first, all the same
+
+    def test_a_voice_that_is_due_goes_first_while_captions_can_wait(self):
+        self.assertTrue(all(self.run_with(1, 50, within=5)))
+
+    def test_captions_about_to_be_gone_go_before_a_voice_that_is_due(self):
+        self.assertEqual(sum(self.run_with(2, 40, within=1)), 10)
+
+    def test_a_voice_that_has_waited_long_goes_before_captions_that_can_wait(self):
+        order = self.run_with(1, 40, seconds=0.5)
+        self.assertEqual(sum(order[:16]), 4)
+        self.assertTrue(all(order[17:]))
+
+    def test_the_owners_captions_do_not_wait_for_the_voice_of_a_guest(self):
+        self.assertFalse(any(self.run_with(2, 100, priority=1, within=0)))
 
 
 class SchedulerTests(unittest.TestCase):

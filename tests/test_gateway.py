@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -242,7 +243,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         with s.cond:                             # the models' thread waits while we look
             for l in s.lanes:
                 l.partial, l.preparation = f"guess {l.priority}", None       # what the new session may still have waiting
-            s.background += [mock.Mock(priority=1), mock.Mock(priority=0)]
+            s.background += [mock.Mock(priority=1, urgent=0, voice=None), mock.Mock(priority=0, urgent=0, voice=None)]
             picked = [s._pick() for _ in range(4)]
         self.assertEqual([(kind, job if kind == "partial" else job.priority) for kind, _, job in picked],
                          [("partial", "guess 0"), ("background", 0), ("partial", "guess 1"), ("background", 1)])
@@ -254,6 +255,44 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.g.jobs[job].synced -= 1e4
         self.g.jobs[job].created -= 1e4
         self.assertEqual((self.g.health()["jobs"], self.g.health()["active"]), (1, 0))
+
+    # -- what a page reports about its player ---------------------------------------
+    async def test_a_report_becomes_one_line_without_anything_personal(self):
+        report = {"build": "20261226n", "job": "0123456789abcdef", "event": "hold_exit", "vis": "visible", "t": 280.123, "paused": True,
+                  "readyState": 4, "audioState": "interrupted", "readyUntil": 310, "lead": 29.877, "keeper": "hold", "heldMs": 5300,
+                  "wantedPlaying": True, "reloadCount": 1, "err": "play:NotAllowedError"}
+        path = "/api/v1/theater/telemetry"
+        self.assertEqual((await self.http.post(path, json=report)).status, 401)
+        await self.sign_in(self.http)
+        secret = {"url": URL, "title": "secret", "token": "secret", "vis": "secret", "err": f"play:{URL}", "job": URL, "t": "secret",
+                  "keeper": ["secret"], "build": "secret", "paused": "secret", "lead": float("inf")}
+        self.assertEqual((await self.http.post(path, json=report)).status, 204)
+        self.assertEqual((await self.http.post(path, json={**report, **secret})).status, 204)
+        self.assertEqual((await self.http.post(path, json={**report, "event": "secret"})).status, 400)
+        self.assertEqual((await self.http.post(path, json={**report, "x": "y" * 3000})).status, 413)
+        log = self.g.root / "logs/gateway.log"
+        first, second = map(json.loads, log.read_text().splitlines())
+        self.assertAlmostEqual(first.pop("ts"), time.time(), delta=10)
+        self.assertEqual(first, {**report, "t": 280.12, "lead": 29.88})
+        self.assertEqual(set(second), set(report) - set(secret) | {"ts"})
+        self.assertNotRegex(log.read_text(), "secret|youtu|http")
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
+    async def test_reports_are_few_and_the_log_stays_small(self):
+        await self.sign_in(self.http)
+        with mock.patch("server.gateway.TELEMETRY_LOG", 500):
+            got = [(await self.http.post("/api/v1/theater/telemetry", json={"event": "reload"})).status for _ in range(40)]
+        self.assertEqual(got, [204] * 30 + [429] * 10)
+        logs = sorted((self.g.root / "logs").iterdir())
+        self.assertEqual([p.name for p in logs], ["gateway.log", "gateway.log.1"])
+        self.assertTrue(all(p.stat().st_size < 600 for p in logs))
+
+    async def test_the_version_is_the_one_of_the_page(self):
+        build = (await (await self.http.get("/api/v1/theater/version")).json())["build"]
+        page = await (await self.http.get("/theater")).text()
+        for name, text in (("page", page), ("app.js", await (await self.http.get("/theater/app.js")).text())):
+            self.assertEqual(set(re.findall(r"\?v=(\w+)", text)), {build}, name)      # and the service worker's address
+        self.assertIn('id="open-submit"', page)
 
     async def test_missing_programs_are_named(self):
         await self.sign_in(self.http, tier="owner")
