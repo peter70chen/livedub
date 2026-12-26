@@ -1,125 +1,205 @@
 # LiveDub
 
-在 Mac 上看英文、日文等影片時，即時顯示**台灣繁體中文字幕**，也可以在耳機聽**中文口譯**。
-辨識、翻譯和語音合成全部在自己的 Mac 上執行：不用付費 API、不上傳聲音，也不保存錄音或字幕。
+**English** | [繁體中文](README.zh-TW.md)
 
-- 擷取瀏覽器（或整台電腦）的聲音，字幕浮在影片上方，全螢幕也看得到，不擋滑鼠
-- 自然女聲／自然男聲（台灣口音），也可用 macOS 內建的「美佳」
-- **YouTube 劇院模式**：先翻譯好再播放，字幕和口譯與原句同時開始。Mac 和 iPhone 都用瀏覽器，不必安裝 iOS App
-- 用邀請碼讓朋友從外網連線，可隨時停用（[說明](docs/REMOTE.md)）
-- 出現在 Dock 和選單列，全域快速鍵開始／暫停
+**Watch foreign-language video with Traditional Chinese captions and a natural Taiwanese voice in your headphones, all computed on your own Mac.**
 
-## 架構
+Speech recognition, translation and dubbing run locally on Apple Silicon with [MLX](https://github.com/ml-explore/mlx). Released under the [MIT License](LICENSE).
 
-| 元件 | 說明 |
-|---|---|
-| 用戶端 `LiveDub.app` | 擷取聲音、顯示字幕、播放口譯。macOS 15 以上 |
-| 伺服器 `YTTranslateServer.app` | Swift，負責加密連線、配對和 Bonjour，由 launchd 在登入後啟動 |
-| 推論程序 `server/` | Python + MLX：語音偵測 → 辨識 → 翻譯 → 語音合成 |
+## Why LiveDub
 
-```
-單機：LiveDub.app ──127.0.0.1──▶ 伺服器（同一台 Apple Silicon Mac）
-雙機：LiveDub.app（看影片的 Mac）──家中網路（Bonjour）或 Tailscale──▶ 伺服器（另一台 Mac）
-```
+- **Local models.** No cloud AI API, no API keys, no subscription.
+- **Made for listening.** The original sound is lowered while a Taiwan-accented voice speaks the translation.
+- **Works with YouTube as it is.** No YouTube account or browser cookies needed.
+- **One Mac serves your devices.** Watch on that Mac, another Mac or an iPhone, and invite a friend if you like.
 
-兩種架構用同一組程式。單機時在用戶端的「進階設定 → 連線」填 `127.0.0.1`。
-連線走 TLS，用戶端會核對伺服器公鑰，每台裝置要先用 8 位數配對碼配對一次。
+It translates **into** Traditional Chinese (Taiwan) from English, Japanese, Korean, Spanish, French, German, Italian, Portuguese and Russian. Chinese videos get captions only. The interface is in Traditional Chinese.
 
-### 為什麼反應快
+## Two modes
 
-四個階段重疊進行，不等前一段全部做完：
+| | Theater Mode | Live Capture |
+|---|---|---|
+| Best for | Uploaded YouTube videos | Livestreams, webinars, meetings, any other sound |
+| Runs in | A browser or iPhone Home Screen app (PWA) | `LiveDub.app` on macOS |
+| Timing | Prepared ahead, in sync with the video | Shortly after each phrase is spoken |
 
-1. **辨識**：說話時就持續辨識。停頓約 0.06 秒便先開始辨識整句，確定說完時多半已有結果。
-2. **翻譯**：逐字輸出，字幕跟著更新。提示詞中已知的部分（指示和前文）趁對方說話時先讀進 KV cache。
-3. **語音**：第一個可以念的片語一出來就開始合成，其餘邊翻邊念。後面的片語接續同一段聲音，音色和語氣不會重來。
-   不會切在數字、用語或括號中間，沒說完的句子也不會先念。
-4. **播放**：用戶端收到 0.1 秒的聲音就開始播（經 Tailscale 時 0.16 秒）。來不及時會自動多留一點緩衝。
+### Theater Mode
 
-翻譯時會附上前 2–3 句原文和譯文，讓代名詞、主詞和用語前後一致。換語言或安靜超過 30 秒就重新開始。
-前文只留在記憶體，不寫入檔案。
+Paste a YouTube link, or share it from the YouTube iOS app through a Shortcut. LiveDub reads up to 30 seconds ahead, so captions and voice **start with the original sentence**.
 
-**需求**：伺服器要 Apple Silicon，建議 32 GB 以上記憶體。服務本身最多使用 16 GiB。在 M1 Max 64 GB 上開發和測試。
-建置需要 Xcode（Swift 6）、Python 3.12 和約 15 GB 磁碟空間。
+- Clear loading status, then a "ready, tap to play" button
+- Adjustable caption size and playback speed (`語速`, 0.75× to 2×); the dubbing follows
+- Searchable transcript, picture in picture, separate volumes for original and dubbing
+- Recently watched list kept only in that browser (`localStorage`)
+- No App Store, TestFlight or Apple Developer account
 
-## 安裝
+Livestreams are not supported here; use Live Capture.
 
-在伺服器 Mac 執行：
+### Live Capture
+
+Captions float above any window, including full-screen video, and appear while the translation is still being written. By default the app listens to your browsers; choose 「整台電腦」 (whole computer) under 「進階設定」 (Advanced) for meeting apps and everything else.
+
+The previous 2–3 sentences are given to the translator, so pronouns and terms stay consistent. On an M1 Max, the first caption text typically appeared about 0.6 s after the speaker paused (p50; p95 1.4 s). See the [measurements](docs/P0.md).
+
+## Requirements
+
+**Host Mac** (runs the models)
+
+- Apple Silicon and macOS 15 or later
+- 32 GB of memory or more recommended; the service itself is capped at 16 GiB. Developed and tested on an M1 Max with 64 GB
+- Xcode with Swift 6, Python 3.12 and about 15 GB of free disk space
+- For Theater Mode: `yt-dlp`, `ffmpeg`, and [Tailscale](https://tailscale.com) or a Cloudflare domain to give the page an HTTPS address
+
+**Other devices**: a Mac with macOS 15 or later for `LiveDub.app`, or an iPhone with Safari for Theater Mode.
+
+## Quick start
+
+### 1. Set up the host Mac
+
+Clone this repository (use the green **Code** button for its URL), then:
 
 ```bash
-git clone https://github.com/peter70chen/livedub.git && cd livedub
+git clone <repository-url> livedub && cd livedub
 ROOT=~/livedub-server && mkdir -p $ROOT && chmod 700 $ROOT
 python3.12 -m venv $ROOT/.venv && $ROOT/.venv/bin/pip install -r requirements.txt
 
-# 1. 下載模型並核對 SHA-256（下載前請先閱讀下方的模型授權）
+# Download the models and check their SHA-256 (read "Models and licenses" first)
 $ROOT/.venv/bin/python -m server.assets prepare --root $ROOT/models
 
-# 2. 程式碼、金鑰、連接埠與 LaunchAgent。會自動偵測家中網段和 Tailscale 位址，也可用 --lan、--tailscale-host 指定
+# Install the code, keys, ports and LaunchAgent
 ditto . $ROOT/src && cp scripts/ytt $ROOT/ytt
 (cd $ROOT/src && ../.venv/bin/python -m server.install --root $ROOT)
 
-# 3. 建置並簽章。沒有設定 SIGN_IDENTITY 時使用 ad-hoc（-）
+# Build and sign both apps (ad-hoc unless SIGN_IDENTITY is set)
 bash $ROOT/src/scripts/build_apps.sh $ROOT all
 
 $ROOT/ytt start && $ROOT/ytt status
 ```
 
-用戶端會建在 `$ROOT/artifacts/LiveDub.app`，內含這台伺服器的公鑰指紋，複製到要看影片的 Mac 即可。
-其他人的伺服器要用自己建置的用戶端。
+Below, `ytt` means `$ROOT/ytt`.
 
-有 Apple 開發者憑證時，建議用它簽章，更新後就不必重新授權：
-`SIGN_IDENTITY="Apple Development: …" bash scripts/build_apps.sh $ROOT all`。
-透過 SSH 建置時，在前面加上 `scripts/in_gui_session.sh 200 /bin/bash`，才能使用登入中的鑰匙圈。
+### 2. Start Live Capture
 
-## 使用
+1. Open `$ROOT/artifacts/LiveDub.app`. If it runs on the host itself, enter `127.0.0.1` under 「進階設定」→「連線」 (Advanced → Connection).
+2. Choose the video language and press 「開始」 (Start). Allow local network access and system audio recording.
+3. Run `ytt pair` on the host and enter the 8-digit code.
 
-1. 打開 `LiveDub.app`，選影片語言，按「開始」。依序允許「區域網路」和「系統音訊錄製」。
-2. 出現「需要配對」時，在伺服器的選單列按「譯」→「新增裝置（顯示配對碼）」，或執行 `ytt pair`，再輸入 8 位數字。
-3. 要移動字幕時按「調整字幕位置」，直接拖曳字幕或旁邊的控制列，再按「完成」。
+**Another Mac?** Copy the same `LiveDub.app` there and pair it the same way. It finds the host on your home network, then tries Tailscale. To allow a Mac over Tailscale, run `ytt allow <tailscale-ip>` on the host first. The app contains your server's key fingerprint, so it only fits your own host.
 
-關掉視窗後 App 仍在執行，點 Dock 圖示就能叫回設定。聽口譯請戴耳機。
-最多 3 台同時看字幕。自然人聲限 1 台，美佳最多 2 台。同時聽口譯時要選同一種聲音。
-如果已有另一台正在看影片，自然人聲可能因運算量不足而無法啟動，這時請改選美佳。
-原句結束超過 3 秒仍沒開始念的翻譯會略過，記憶體不足或系統忙碌時只留字幕，並顯示原因。
+### 3. Turn on Theater Mode
 
-## 管理
-
-```
-ytt status                     狀態、使用中的模型、記憶體
-ytt start|stop|restart|enable|disable
-ytt pair / devices / revoke <id>
-ytt mt 8bit|4bit               翻譯模型（4-bit 要先用 assets prepare --only mt 下載）
-ytt allow <ip>                 允許一台 Tailscale 裝置連線
-ytt gateway on|off|check       朋友和劇院模式用的本機服務，預設關閉
-ytt invite new|list|revoke     邀請碼
-ytt tunnel tailnet|cloudflare|funnel|off
-ytt logs                       記錄（沒有聲音、字幕或密碼）
+```bash
+brew install yt-dlp ffmpeg
+ytt gateway on          # listens on 127.0.0.1 only
+ytt gateway check       # "missing" should be empty
+ytt tunnel tailnet      # HTTPS address for devices in your own tailnet
 ```
 
-移除：`ytt disable`，再刪除 `$ROOT` 和 `~/Library/LaunchAgents/org.livedub.server.plist`。
+On a Mac, open a YouTube video in Safari or Chrome and press 「YouTube 劇院模式」 in `LiveDub.app`.
 
-## 模型與授權
+### 4. Add your iPhone
 
-**本 repo 不含任何模型權重。** `server/assets.py` 依 `config/models.json` 的固定版本，由使用者自行從 Hugging Face 下載。
+1. With `ytt tunnel tailnet`, install Tailscale on the iPhone and sign in to the same tailnet.
+2. On the host, run `ytt invite new --owner`. The code is valid for 30 minutes.
+3. In Safari, open the Theater address it prints, such as `https://<your-host>.ts.net:10000/theater`.
+4. Tap Share → **Add to Home Screen**, open LiveDub from there, and enter the `LD-XXXX-XXXX` code.
+5. Optional: tap 「iPhone 捷徑」 for the steps to add LiveDub to the YouTube share sheet.
 
-| 用途 | 模型 | 授權 |
+## Sharing and remote access
+
+Nothing is reachable from the internet until you open it.
+
+| Command | Who can reach it |
+|---|---|
+| `ytt tunnel tailnet` | Devices in your tailnet (Tailscale Serve) |
+| `ytt tunnel funnel` | The internet, without your own domain (Tailscale Funnel) |
+| `ytt tunnel cloudflare <hostname>` | The internet, through your own Cloudflare domain |
+| `ytt tunnel off` | Closes it again |
+
+```bash
+ytt invite new --name <guest>    # valid for 7 days, 120 minutes a day by default
+ytt invite list
+ytt invite revoke <code-or-id>   # disconnects at once
+```
+
+- Each code works **once, for one device**. Guests can use Theater Mode or your build of `LiveDub.app`.
+- **You come first.** While you are watching, guests switch to captions only and their work runs after yours. If capacity runs out, the guest gives up their place.
+- One guest can watch at a time by default. See the [remote access guide](docs/REMOTE.md) (Chinese) for limits and settings.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    YT["YouTube video"] -->|"yt-dlp + ffmpeg"| VAD
+    MAC["Mac audio<br/>LiveDub.app"] -->|"TLS"| RELAY["Swift server"] --> VAD
+    subgraph HOST["Host Mac, Python + MLX"]
+        VAD["Silero VAD"] --> ASR["Qwen3-ASR-1.7B<br/>8-bit"] --> MT["TranslateGemma 4B<br/>8-bit"] --> TTS["Qwen3-TTS or<br/>macOS voice"]
+    end
+    MT -->|"captions"| OUT["Mac overlay or<br/>Theater PWA"]
+    TTS -->|"voice"| OUT
+```
+
+The stages overlap: recognition runs while someone is speaking, and the voice starts before the whole translation is finished.
+
+| Path | Contents |
+|---|---|
+| `server/` | Speech pipeline, scheduling, invites and Theater gateway (Python, MLX, aiohttp) |
+| `native/` | macOS client and server apps (Swift) |
+| `web/theater/` | Theater PWA (vanilla JavaScript, no build step) |
+| `config/` | Pinned model versions, Taiwan vocabulary, reference voices |
+| `scripts/` | `ytt`, app builds, tunnels, tests |
+| `protocol/v1/` | [Wire protocol](protocol/v1/PROTOCOL.md) |
+
+## Privacy and security
+
+- **Inference is local.** Audio and captions go only between your host and the devices watching. Live audio and captions are not saved.
+- **What uses the network:** model downloads, YouTube itself, and the tunnel you choose, if any.
+- **Temporary video files** for Theater Mode are deleted when the video is closed or after 30 minutes without use.
+- **Watch history** is stored per browser and never sent to the server.
+- **Invite only.** The server keeps only SHA-256 hashes of invite codes and device tokens. Browser tokens are in `HttpOnly`, `SameSite=Strict` cookies, and failed attempts are rate limited.
+- **Strict Content Security Policy:** the Theater page loads scripts only from its own origin and cannot be framed.
+- **Admin functions** are never on the tunneled port.
+
+## Everyday commands
+
+```text
+ytt status | start | stop | restart | enable | disable
+ytt pair | devices | revoke <id>
+ytt mt 8bit|4bit        4-bit first needs: server.assets prepare --only mt
+ytt gateway on|off|check
+ytt logs                no audio, captions or passwords
+```
+
+**Good to know**
+
+- Use headphones, or the dubbing will mix with the original sound.
+- The natural voices need the most computing power. If the Mac is busy, LiveDub continues with captions only and says why. 「美佳」 (Meijia, a macOS system voice) is the lightest.
+- If YouTube videos stop opening, update `yt-dlp` first. YouTube may also refuse some videos or networks.
+- To uninstall, run `ytt disable`, then delete `$ROOT` and `~/Library/LaunchAgents/org.livedub.server.plist`.
+
+## Development
+
+```bash
+python -m unittest discover -s tests
+node --test tests/theater_sync.test.mjs
+cd native && swift test
+```
+
+Issues and pull requests are welcome.
+
+## Models and licenses
+
+LiveDub's code is [MIT](LICENSE). **No model weights are included**; the setup downloads pinned versions from Hugging Face, each under its own license.
+
+| Purpose | Model | License |
 |---|---|---|
-| 語音辨識 | Qwen3-ASR-1.7B 8-bit | Apache-2.0 |
-| 翻譯 | TranslateGemma 4B 8-bit | [Gemma Terms of Use](https://ai.google.dev/gemma/terms)，下載和使用前須自行同意 |
-| 自然人聲 | Qwen3-TTS-12Hz-1.7B Base 8-bit | Apache-2.0 |
-| 其他聲音（Vivian／輕量女聲） | Qwen3-TTS CustomVoice／Kokoro-82M | Apache-2.0 |
-| 語音偵測 | Silero VAD | MIT |
-| 美佳 | macOS 系統語音 | Apple 軟體授權條款。只呼叫系統 API，不含也不散布語音檔 |
+| Speech recognition | Qwen3-ASR-1.7B 8-bit | Apache-2.0 |
+| Translation | TranslateGemma 4B 8-bit | [Gemma Terms of Use](https://ai.google.dev/gemma/terms); accept them before downloading |
+| Natural Taiwan voices | Qwen3-TTS-12Hz-1.7B Base 8-bit | Apache-2.0 |
+| Other voices | Qwen3-TTS CustomVoice, Kokoro-82M | Apache-2.0 |
+| Speech detection | Silero VAD | MIT |
+| 美佳 (Meijia) | macOS system voice | Apple software license; not distributed here |
 
-自然人聲的參考音（`config/voices`）是用 Qwen3-TTS VoiceDesign 依文字描述合成的，不是任何真人的錄音。
+The natural voices' reference clips are synthetic, not recordings of real people.
 
-## 開發
-
-```
-python -m unittest discover -s tests         協定、斷句、排程、記憶體保護、台灣用語
-node --test tests/theater_sync.test.mjs      劇院模式的時間對齊
-cd native && swift test                      伺服器與用戶端
-scripts/e2e.sh $ROOT /tmp/e2e                對執行中的伺服器做完整測試，需要已配對的測試裝置
-```
-
-送進自然人聲的文字一定要先轉成簡體，直接給繁體字時模型可能念成粵語。畫面上的字幕不受影響。
-協定見 [`protocol/v1/PROTOCOL.md`](protocol/v1/PROTOCOL.md)，實測見 [`docs/P0.md`](docs/P0.md)。
+Please watch only videos you have the right to use this way, and follow YouTube's Terms of Service.
