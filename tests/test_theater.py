@@ -134,6 +134,14 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         j.start()
         return j
 
+    async def test_context_grows_to_three_then_keeps_last_two(self):
+        self.b.engine.script[0.5] = [f"Sentence {i}." for i in range(6)]
+        j = self.job(talk(6))
+        await self.b.until(lambda: len(j.timeline.cues) == 6)
+        pairs = [(c.src, c.zh) for c in j.timeline.cues]
+        self.assertEqual(self.b.engine.contexts, [(), tuple(pairs[:1]), tuple(pairs[:2]), tuple(pairs[:3]),
+                                                  tuple(pairs[2:4]), tuple(pairs[2:5])])
+
     async def test_cues_are_where_the_speech_is(self):
         j = self.job(talk(4))
         await self.b.until(lambda: len(j.timeline.cues) == 4 and all(c.seconds for c in j.timeline.cues))

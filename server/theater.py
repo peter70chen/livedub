@@ -756,7 +756,9 @@ class Job:
         zh = await self._compute(steps)
         if zh:
             self.timeline.add(start, end, text, zh)
-            run.context = [*run.context, (text, zh)][-CONTEXT:]
+            run.context.append((text, zh))
+            if len(run.context) > CONTEXT:  # as in Session.remember, preserve the prefix on append
+                del run.context[:-2]
 
     # -- voice --------------------------------------------------------------
     def _in_time(self, c: Cue, making: float = MAKING) -> bool:
