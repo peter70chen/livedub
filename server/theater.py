@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-from . import numcheck
+from . import numcheck, subtitles
 from .captions import MERGE_GAP, _END, join, split_tail
 from .engine import LANGUAGES, looks_hallucinated
 from .taiwan import RejectedText
@@ -455,6 +455,7 @@ class Job:
         self.breaks, self.broke_at = 0, -1e9     # interruptions in a row at about the same moment
         self._beat()
         self.language = None if self.source == "auto" else self.source
+        self.track = []
         self.topic = Topic()
         self.heard: list[str] = []
         self.wake = asyncio.Event()
@@ -494,6 +495,9 @@ class Job:
         if not self.media.sound and not self.media.direct:       # nothing to begin with until the file is here
             await fetch
         self.tasks.append(asyncio.create_task(self._guarded(self._speak)))
+        self.track = await subtitles.load(getattr(self.media, "info", {}), self.language, self.media.duration)
+        if self.track:
+            self.worker.count("theater_creator_subtitles")
         await self._read()
 
     async def _fetch(self) -> None:
@@ -611,7 +615,32 @@ class Job:
                 raise TheaterError("stalled")
             await self._recover()
 
+    async def _read_track(self) -> None:
+        """Use the creator's times directly, including on seeks across long silences."""
+        run = None
+        while True:
+            at = self.ready_until
+            self._beat()
+            if not self.open or at >= min(self.media.duration, self.position + AHEAD):
+                await self._pause()
+                continue
+            if run is None or run.done != at:
+                run = Run(at, None, None)
+            limit = min(self.timeline.limit(at), self.media.duration)
+            i = bisect.bisect_right(self.track, at, key=lambda line: line.end)
+            line = self.track[i] if i < len(self.track) else None
+            if line is None or line.start >= min(limit, self.position + AHEAD):
+                self.timeline.cover(at, min(limit, line.start if line else limit))
+            else:
+                if not self.charge(line.end - line.start):
+                    raise TheaterError("quota")
+                await self._translate(run, line.text, self.language, line.start, line.end)
+                self.timeline.cover(min(at, line.start), min(line.end, limit))
+            run.done = self.timeline.gap(at)
+
     async def _reading(self) -> None:
+        if self.track:
+            return await self._read_track()
         run, idle = None, self.clock()
         try:
             while True:
@@ -765,7 +794,7 @@ class Job:
         await self._translate(run, t.text, self._language(None, 0), t.start, t.end)
 
     async def _translate(self, run: Run, text: str, source: str, start: float, end: float) -> None:
-        original = self.topic.correct(text, source)
+        original = text if self.track else self.topic.correct(text, source)
         prompt, context = original, tuple(run.context)
         first_zh = None
 
