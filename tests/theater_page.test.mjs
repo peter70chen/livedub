@@ -122,7 +122,7 @@ async function phone({ hash = "#job=" + JOB } = {}) {
   p.toggle = () => get("toggle").click();
   p.events = () => p.told.map(e => e.event);
   p.reports = () => p.syncs.at(-1).playing;
-  await import(`../web/theater/app.js?v=20261226n&phone=${opened}`);
+  await import(`../web/theater/app.js?v=20261227a&phone=${opened}`);
   await p.run(3);
   return p;
 }
@@ -375,12 +375,12 @@ test("the button that opens a video is the one that waits, and not for ever", as
 
 test("a report holds states and numbers only, and there are never many", async () => {
   const p = await playing();
-  assert.equal(p.get("build").textContent, "20261226n");
+  assert.equal(p.get("build").textContent, "20261227a");
   p.ready = () => 5.2;
   await p.run(3);
   assert.deepEqual(Object.keys(p.told[0]).sort(), ["audioState", "build", "event", "heldMs", "job", "keeper", "lead", "paused", "readyState",
     "readyUntil", "reloadCount", "t", "vis", "wantedPlaying"]);
-  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261226n", JOB, true]);
+  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261227a", JOB, true]);
   for (let i = 0; i < 100; i++) p.doc.fire("visibilitychange");
   assert.ok(p.told.length <= 20, String(p.told.length));
   assert.ok(!/secret|秘密|youtu|abcdefghijk/.test(JSON.stringify(p.told)));

@@ -7,7 +7,7 @@ self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 self.addEventListener("push", e => {
   let url = "/theater";
   try { url = e.data.json().url || url; } catch { /* the notification is shown in any case: iOS insists */ }
-  e.waitUntil(self.registration.showNotification("LiveDub", { body: TEXT, icon: "/theater/icon-192.png", data: { url } }));
+  e.waitUntil(self.registration.showNotification("LiveDub", { body: TEXT, icon: "/theater/icon-192.png?v=20261227a", data: { url } }));
 });
 
 self.addEventListener("notificationclick", e => {

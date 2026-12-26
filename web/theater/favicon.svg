@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>LiveDub</title>
+  <defs>
+    <linearGradient id="ocean" x1=".76" y1="0" x2=".24" y2="1">
+      <stop stop-color="#128ff6"/>
+      <stop offset=".5" stop-color="#1455e4"/>
+      <stop offset="1" stop-color="#211c99"/>
+    </linearGradient>
+    <radialGradient id="sky" cx=".94" cy=".02" r=".88">
+      <stop stop-color="#24e0fa"/>
+      <stop offset="1" stop-color="#18bdff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="iris" cx="0" cy=".4" r=".8">
+      <stop stop-color="#5246ef"/>
+      <stop offset="1" stop-color="#5548fc" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x2="0" y2="1">
+      <stop stop-color="white" stop-opacity=".25"/>
+      <stop offset=".07" stop-color="white" stop-opacity=".11"/>
+      <stop offset=".4" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="frost" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="white"/>
+      <stop offset=".54" stop-color="#f6fdff"/>
+      <stop offset="1" stop-color="#c1eaff"/>
+    </linearGradient>
+    <linearGradient id="echo" x2="0" y2="1">
+      <stop stop-color="#daffff"/>
+      <stop offset="1" stop-color="#68eaff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#ocean)" d="M0 0h1024v1024H0z"/>
+  <path fill="url(#sky)" d="M0 0h1024v1024H0z"/>
+  <path fill="url(#iris)" d="M0 0h1024v1024H0z"/>
+  <path fill="url(#gloss)" d="M0 0h1024v1024H0z"/>
+  <g fill="url(#frost)">
+    <rect x="184" y="399" width="96" height="188" rx="48"/>
+    <rect x="324" y="305" width="96" height="376" rx="48"/>
+    <path d="M464 261a48 48 0 0 1 96 0v358c0 102-52 169-151 192-20 5-31-16-17-30 56-53 72-91 72-162z"/>
+    <rect x="604" y="305" width="96" height="376" rx="48"/>
+    <rect x="744" y="399" width="96" height="188" rx="48" fill="url(#echo)"/>
+  </g>
+</svg>
