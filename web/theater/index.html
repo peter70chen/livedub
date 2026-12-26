@@ -12,8 +12,8 @@
 <link rel="manifest" href="/theater/manifest.json">
 <link rel="apple-touch-icon" href="/theater/icon-180.png">
 <link rel="icon" href="/theater/icon-192.png">
-<link rel="stylesheet" href="/theater/style.css?v=20261226b">
-<script type="module" src="/theater/app.js?v=20261226b"></script>
+<link rel="stylesheet" href="/theater/style.css?v=20261226c">
+<script type="module" src="/theater/app.js?v=20261226c"></script>
 </head>
 <body data-screen="loading">
 <header class="bar">
@@ -88,11 +88,11 @@
         <div class="fontsize" role="group" aria-label="字幕字體大小">
           <button type="button" data-step="-1" aria-label="字體縮小">A−</button><output aria-live="polite">中</output><button type="button" data-step="1" aria-label="字體放大">A+</button>
         </div>
-        <button id="voice-on" aria-pressed="true">耳機口譯</button>
+        <button id="voice-on" aria-pressed="true">口譯</button>
         <button id="duck" aria-pressed="true">自動壓低原音</button>
         <button id="colour">黃／白</button>
         <button id="original-text" aria-pressed="true">原文</button>
-        <select id="speed" aria-label="播放速度"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+        <label class="speed">語速 <select id="speed"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
       </div>
       <p class="note" id="note" role="status"></p>
     </div>

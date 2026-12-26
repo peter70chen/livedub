@@ -1,4 +1,4 @@
-import { captionAt, clock, indexAt, merge, mustWait, place, toLoad } from "./sync.js?v=20261226b";
+import { captionAt, clock, indexAt, merge, mustWait, place, toLoad } from "./sync.js?v=20261226c";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -247,8 +247,7 @@ function status() {
   }
   document.title = info.title ? `${info.title} — LiveDub` : "LiveDub 劇院模式";
   $("seek").max = info.duration || 1;
-  const ahead = Math.max(0, Math.round(info.ready_until - video.currentTime));
-  $("note").textContent = [info.title, NOTES[info.voice_note], begun ? `已預讀 ${ahead} 秒` : ""].filter(Boolean).join("・");
+  $("note").textContent = [info.title, NOTES[info.voice_note]].filter(Boolean).join("・");
 }
 
 function failed(code) {

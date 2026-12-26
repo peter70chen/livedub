@@ -71,6 +71,7 @@ code { font: 13px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; user-
 .fontsize output { min-width: 2.6em; text-align: center; font-size: 13px; color: var(--dim); }
 .stage-tools .fontsize { display: none; border: 0; background: rgb(0 0 0 / .55); color: #fff; }
 .options select { width: auto; }
+.options .speed { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .note { margin: 0; font-size: 13px; color: var(--dim); } .note:empty { display: none; }
 
 /* a phone held sideways, or the button: only the picture, captions on top of it */
