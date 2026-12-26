@@ -1,4 +1,4 @@
-import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226g";
+import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226h";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -478,7 +478,11 @@ $("recent-clear").addEventListener("click", () => { store([]); recent([]); });
 
 $("cast-url").textContent = location.origin + "/api/v1/cast";
 $("page-url").textContent = location.origin + "/theater";
-$("help-open").addEventListener("click", () => $("help").showModal());
+$("help-open").addEventListener("click", () => {
+  $("help").showModal();
+  // Only a server that has made and signed the file offers it
+  fetch("/theater/livedub.shortcut", { method: "HEAD" }).then(r => { $("get-shortcut").hidden = !r.ok; }, () => {});
+});
 $("help-close").addEventListener("click", () => $("help").close());
 $("key").addEventListener("click", async () => {
   const out = $("key-value");
@@ -486,16 +490,26 @@ $("key").addEventListener("click", async () => {
   out.hidden = false;
 });
 
+let shared = "";                       // a video from the share sheet, kept while the invitation code is typed
+
 // -- start ---------------------------------------------------------------------------------------------------------
 async function start() {
   // Everything secret is behind the #, which browsers do not send and servers do not log.
   const wanted = new URLSearchParams(location.hash.slice(1));
+  shared = new URLSearchParams(location.search).get("url") || shared;
   history.replaceState(null, "", "/theater");
   let error = "", me = null;
   try { me = await api("me"); } catch (e) { if (e.status !== 401) error = e.message; }
   if (!me && wanted.get("ticket")) try { me = await api("login", { ticket: wanted.get("ticket") }); } catch (e) { error = e.message; }
   if (!me) return signedOut(error);
   $("account").textContent = me.minutes_left == null ? "" : `今天還可以使用 ${Math.round(me.minutes_left)} 分鐘`;
+  if (shared) {                        // no tap on 開始: preparing begins now
+    const url = shared;
+    shared = "";
+    screen("open");
+    $("url").value = url;
+    return openVideo(url);
+  }
   if (wanted.get("job")) return enter(wanted.get("job"));
   if (/^[\w-]{11}$/.test(wanted.get("v") || "")) return openVideo("https://youtu.be/" + wanted.get("v"));
   screen("open");

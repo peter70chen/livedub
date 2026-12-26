@@ -254,6 +254,15 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.b.worker.receive(0, 1, json.dumps({"type": "devices", "ids": []}).encode())        # the Mac was removed
         self.assertEqual((await self.http.get("/api/v1/me")).status, 401)
 
+    async def test_shortcut_is_offered_only_where_one_has_been_made(self):
+        self.assertEqual((await self.http.head("/theater/livedub.shortcut")).status, 404)
+        (self.g.root / "run/livedub.shortcut").write_bytes(b"AEA1signed")
+        r = await self.http.get("/theater/livedub.shortcut")
+        self.assertEqual((r.status, await r.read(), r.content_type), (200, b"AEA1signed", "application/octet-stream"))
+        self.assertIn('attachment; filename="LiveDub.shortcut"', r.headers["Content-Disposition"])
+        self.assertEqual((await self.http.head("/theater/livedub.shortcut")).status, 200)
+        self.assertEqual((await self.http.get("/theater/service.json")).status, 404)
+
     async def test_page_is_an_installable_app(self):
         page = await (await self.http.get("/theater")).text()
         versions = set()                         # a new address for each release, and always asked about again

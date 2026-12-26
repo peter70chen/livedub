@@ -9,7 +9,7 @@ import json
 import secrets
 import shutil
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -236,6 +236,14 @@ class Gateway:
 
     async def _static(self, request: web.Request) -> web.StreamResponse:
         name = request.match_info["file"]
+        if name == "livedub.shortcut":           # made and signed for this server's address: see scripts/make-ios-shortcut.py
+            made = self.root / "run/livedub.shortcut"
+            if not made.is_file():
+                return refuse(404, "not_found")
+            r = web.FileResponse(made, headers={"Cache-Control": "no-cache", "Content-Disposition":      # its name on the phone
+                                                f'attachment; filename="LiveDub.shortcut"; filename*=UTF-8\'\'{quote("用 LiveDub 看.shortcut")}'})
+            r.content_type = "application/octet-stream"
+            return r
         if name not in {p.name for p in WEB.iterdir()}:      # a name from the folder, never a path
             return refuse(404, "not_found")
         r = web.FileResponse(WEB / name, headers={"Cache-Control": "no-cache"})
