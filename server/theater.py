@@ -524,6 +524,11 @@ class Job:
     def ready_until(self) -> float:
         return self.timeline.gap(self.position)
 
+    def _thin(self) -> bool:
+        """May the captions run out? What is ready grows by whole sentences, so one of them may be all there is left.
+        Before the start the first voice is waited for as well, and the captions must not push it back."""
+        return self.ready_until < self.position + READY + (0 if self.state == "preparing" else LONGEST)
+
     def _enough(self) -> bool:
         end = self.media.duration or float("inf")
         if not self.media.playable or self.ready_until < min(self.position + READY, end - 0.5):
@@ -697,7 +702,9 @@ class Job:
         since = self.clock()
         while True:                              # None: no memory for it right now
             self._beat(SLOW_STALL)               # live captions come first, and the models may have to be loaded
-            if (result := await self.worker.background(steps(), self.guest)) is not None:
+            # The picture stops without captions but not without a voice, and on a busy GPU one sentence of voice takes
+            # longer than the viewer has left.
+            if (result := await self.worker.background(steps(), self.guest, urgent=self._thin())) is not None:
                 self._beat()
                 return result
             if self.clock() - since > NO_MEMORY:

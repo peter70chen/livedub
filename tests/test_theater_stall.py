@@ -110,6 +110,37 @@ class RecoveryTests(Stalls):
         self.assertEqual(j.media.opened, [0, 200])
         self.assertFalse(exists(j.media.pids[0]))
 
+    async def test_a_picture_that_waits_gets_what_it_waits_for(self):
+        """Whatever the page says about playing. And a decoder that was closed meanwhile is opened again."""
+        self.set(PARK=0.2)
+        for playing in (True, False):
+            j = self.job(Playing(talk(100)))
+            j.sync(0, playing)
+            await self.b.until(lambda: j.ready_until >= 30)
+            await self.b.until(lambda: not exists(j.media.pids[0]), 5)       # stood still for long: ffmpeg is given back
+            at = j.ready_until
+            j.sync(at - 0.3, playing)            # the picture has come to the end of what is there, and waits
+            await self.b.until(lambda: j.ready_until > at + 25, 5)
+            self.assertEqual(j.media.opened, [0, at])
+
+    async def test_captions_are_urgent_only_when_the_viewer_is_about_to_run_out(self):
+        asked, background = [], self.b.worker.background
+
+        async def note(steps, guest, voice=None, urgent=False):
+            asked.append((urgent, j.ready_until - j.position))
+            return await background(steps, guest, voice, urgent)
+        self.b.worker.background = note
+        j = self.job(Playing(talk(20)))
+        await self.b.until(lambda: j.ready_until >= 30)
+        self.assertTrue(all(u == (lead < theater.READY) for u, lead in asked[1:]))       # the first one loads the voice
+        self.assertEqual({u for u, _ in asked}, {True, False})
+        j.state = "ready"                        # it plays: what is left must outlast a sentence that is not over yet
+        asked.clear()
+        j.sync(25, True)
+        await self.b.until(lambda: j.ready_until >= 55)
+        self.assertTrue(all(u == (lead < theater.READY + theater.LONGEST) for u, lead in asked))
+        self.assertEqual({u for u, _ in asked}, {True, False})
+
     async def test_a_silent_connection_is_given_up_and_read_again(self):
         self.set(SILENT=0.3)
         m = Playing(talk(8))

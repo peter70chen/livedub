@@ -88,16 +88,90 @@ export function mustWait(t, readyUntil, duration, held) {
   return readyUntil - t < (held ? 4 : 0.4);
 }
 
+const GIVE_UP = 20000, NUDGE = 8000;            // ms: better without a translation than not at all; ask the server again
+const AGAIN = 2000, REFUSED = 10;               // ms between two requests to play, and how many before only a tap helps
+const FROZEN = 12000, FROZEN_MOST = 96000;      // ms a picture that should move stands still before it is loaded anew
+const SLEPT = 2000;                             // ms between two steps: the page was asleep, which proves nothing
+
+/**
+ * Stops the picture until the translation is there, and sees to it that it moves again. Asking a video to play is not
+ * enough: iOS may refuse, or accept and not move. Whoever stopped it must ask until `t` really changes, because nothing
+ * else will; and the server, which hears that the viewer stands still, rightly stops working.
+ *
+ * step() is given the state of the player and returns what to do: "pause", "play", "report" (to the server),
+ * "reload" (the video, at the same moment) or "".
+ */
+export class Keeper {
+  constructor() { this.reset(); }
+
+  /** Nothing is expected of the player: a new video, or the viewer has decided. */
+  reset() { Object.assign(this, { state: "", since: 0, tried: 0, tries: 0, at: NaN, moved: 0, last: 0, gaveUp: false, patience: FROZEN }); }
+
+  /** It is stopped, but not by the viewer. */
+  get busy() { return this.state !== ""; }
+
+  /** It has just been asked to play at `t`. */
+  resume(t, now) { Object.assign(this, { state: "resume", at: t, since: now, tried: now, moved: now, last: now, tries: 1 }); }
+
+  step({ t, ready, duration, paused, now }) {
+    if (now - this.last > SLEPT) this.moved = this.tried = now;
+    this.last = now;
+    if (this.gaveUp && ready - t > 4) this.gaveUp = false;
+    const must = !this.gaveUp && mustWait(t, ready, duration, this.state === "hold");
+    if (this.state === "hold") {
+      if (!must || now - this.since > GIVE_UP) {
+        this.gaveUp = must;
+        this.resume(t, now);
+        return "play";
+      }
+      if (now - this.tried <= NUDGE) return "";
+      this.tried = now;
+      return "report";
+    }
+    if (Math.abs(t - this.at) > 0.05 || !(this.at >= 0)) {       // it moves, or the viewer has jumped
+      [this.at, this.moved] = [t, now];
+      if (!paused) [this.state, this.patience] = ["", FROZEN];
+    }
+    if (must && !paused && !this.busy) {
+      Object.assign(this, { state: "hold", since: now, tried: now });
+      return "pause";
+    }
+    if (paused) {
+      this.moved = now;
+      if (!this.busy || this.tries >= REFUSED || now - this.tried < AGAIN) return "";
+    } else if (now - this.moved > this.patience) {
+      this.moved = now;
+      this.patience = Math.min(2 * this.patience, FROZEN_MOST);  // a slow line must get the time to load it
+      return "reload";
+    } else if (!this.busy || now - this.tried < AGAIN) return "";
+    this.tried = now;
+    this.tries++;
+    return "play";
+  }
+
+  /** What the viewer is told. */
+  label(paused) {
+    if (this.state === "hold") return "翻譯補讀中…";
+    if (this.state === "resume" && this.tries > 2) return paused ? "請點一下畫面繼續播放" : "影片載入中…";
+    return !paused && this.last - this.moved > AGAIN ? "影片載入中…" : "";
+  }
+}
+
+/** The version in the address of our own files, from the page or from the address of a module. */
+export const version = text => /\/(?:theater\/)?app\.js\?v=(\w+)/.exec(text)?.[1] || "";
+
 /**
  * One report to the server at a time, but never one that keeps the next from being sent: iOS may freeze a request together
  * with the page and not finish it afterwards, and a server that hears nothing stops reading ahead.
  */
 export class Reporter {
-  constructor(limit = 8000, now = () => Date.now()) { Object.assign(this, { limit, now, turn: null, since: 0 }); }
+  constructor(limit = 8000, now = () => Date.now()) { Object.assign(this, { limit, now, turn: null, since: 0, patience: limit }); }
 
   /** An AbortController for a new report, or null while one is under way. `force`: do not wait for that one. */
   begin(force = false) {
-    if (this.turn && !force && this.now() - this.since < this.limit) return null;
+    if (this.turn && !force && this.now() - this.since < this.patience) return null;
+    // On a slow line every answer may take longer than that. Always giving up at the same moment would never hear one.
+    if (this.turn && !force) this.patience = Math.min(2 * this.patience, 4 * this.limit);
     this.turn?.abort();
     this.since = this.now();
     return this.turn = new AbortController();
@@ -105,7 +179,11 @@ export class Reporter {
 
   /** Is this still the report that counts? */
   valid(turn) { return this.turn === turn && !turn.signal.aborted; }
-  end(turn) { if (this.turn === turn) this.turn = null; }
+  end(turn) {
+    if (this.turn !== turn) return;
+    this.turn = null;
+    this.patience = this.limit;
+  }
   cancel() { this.turn?.abort(); this.turn = null; }
 }
 

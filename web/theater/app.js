@@ -1,9 +1,9 @@
-import { RECENT, Reporter, recoverable, captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261226l";
+import { RECENT, Reporter, Keeper, recoverable, version, captionAt, clock, forget, indexAt, merge, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261226m";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
-const DUCKED = 0.18, GIVE_UP_WAITING = 20000;
-const NUDGE = 8000, SOUND_LIMIT = 15000, REVIVALS = 3, SERVER_AWAY = 30;       // ms, ms, times in a row, attempts
+const DUCKED = 0.18;
+const SOUND_LIMIT = 15000, REVIVALS = 3, SERVER_AWAY = 30;       // ms, ms, times in a row, attempts
 
 const MESSAGES = {
   invalid_invite: "邀請碼不正確、已使用過或已過期，請向屋主索取新的", invalid_ticket: "登入連結已過期，請重新從 LiveDub App 開啟",
@@ -27,7 +27,7 @@ const saved = JSON.parse(localStorage.getItem("prefs") || "{}");
 const prefs = { original: 0.8, dub: 1, voiceOn: true, duck: true, size: 1, white: false, originalText: true, source: "auto", voice: "taiwan_f", ...saved };
 const keep = change => { Object.assign(prefs, change); localStorage.setItem("prefs", JSON.stringify(prefs)); };
 
-let job = null, info = null, cues = [], rev = 0, begun = false, held = 0, shown = null, following = true;
+let job = null, info = null, cues = [], rev = 0, begun = false, shown = null, following = true;
 
 async function api(path, data, method = data ? "POST" : "GET", signal = undefined) {
   const r = await fetch("/api/v1/" + path, {
@@ -248,25 +248,34 @@ $("find").addEventListener("input", filter);
 // -- the video on the server ---------------------------------------------------------------------------------------
 let quality = "";
 const reporter = new Reporter();
-let comeback = null;                   // {at, play}: where to go on once the video of a new job has loaded
+const keeper = new Keeper();
+let comeback = null;                   // {at, play, since}: where to go on once the video that is being loaded is there
 let visit = 0, revived = 0;            // changes with every video that is opened; new jobs in a row for this one
 const where = () => comeback ? comeback.at : video.currentTime || 0;
+const moving = () => comeback?.play || !video.paused || keeper.busy;       // or would be, if it were up to the viewer
 function setVideo() {
   // The sharp file replaces the first one only while nothing is playing: a new address interrupts the picture.
   const best = info.video[0];
-  if (!best || best === quality || (quality && begun && !comeback && (!video.paused || held > 0))) return;
-  const t = where(), mine = job;
+  if (!best || best === quality || (quality && begun && !comeback && moving())) return;
   quality = best;
-  video.src = `/api/v1/theater/jobs/${job}/video?q=${best}`;
-  if (t > 0.5 || comeback) video.addEventListener("loadedmetadata", () => {
-    if (mine !== job) return;
-    video.currentTime = t;
-    const back = comeback;
-    comeback = null;
-    if (back?.play) video.play().catch(() => {});
-  }, { once: true });
-  if (comeback?.play) video.play().catch(() => {});        // an iPhone loads nothing before it is asked to play
+  loadVideo(where(), Boolean(comeback?.play));
 }
+
+/** Until it is there `currentTime` is 0, which must not be taken for the place where the viewer is. */
+function loadVideo(at, play) {
+  comeback = at > 0.5 || play ? { at, play, since: Date.now() } : null;
+  video.src = `/api/v1/theater/jobs/${job}/video?q=${quality}`;
+  if (play) video.play().catch(() => {});        // an iPhone loads nothing before it is asked to play
+}
+video.addEventListener("loadedmetadata", () => {
+  if (!comeback || !job) return;
+  const { at, play } = comeback, go = play || !video.paused;
+  comeback = null;
+  video.currentTime = at;
+  if (!go) return;
+  keeper.resume(at, Date.now());
+  video.play().catch(() => {});
+});
 
 /** Tells the server where we are, which is what keeps it reading ahead, and brings the news. */
 async function sync(force = false) {
@@ -275,7 +284,7 @@ async function sync(force = false) {
   if (!turn) return;
   const mine = job;
   try {
-    const playing = begun && (comeback ? comeback.play : !video.paused || held > 0);
+    const playing = begun && moving();
     const reply = await api(`theater/jobs/${mine}/sync`, { position: where(), playing, since: rev }, "POST", turn.signal);
     if (mine !== job || !reporter.valid(turn)) return;
     info = reply;
@@ -302,10 +311,11 @@ let revivedAt = 0;
 /** The same video in a new job, going on where it was: nobody has to open it again because the server restarted. */
 async function revive(code) {
   if (!info?.video_id || revived >= REVIVALS) return failed(code);
-  const url = `https://youtu.be/${info.video_id}`, back = { at: where(), play: comeback ? comeback.play : !video.paused || held > 0 };
+  const url = `https://youtu.be/${info.video_id}`, back = { at: where(), play: moving(), since: Date.now() };
   const wasBegun = begun, mine = ++visit;
   revived++;
   revivedAt = back.at;
+  keeper.reset();
   reporter.cancel();
   job = null;                          // the interval leaves everything alone until there is a new one
   video.pause();
@@ -316,8 +326,8 @@ async function revive(code) {
       const made = await api("theater/jobs", { url, source: prefs.source, voice: prefs.voice }, "POST", limited(10000));
       if (mine !== visit) return;
       forgetCues();
-      [job, info, quality, held, gaveUp] = [made.id, made, "", 0, false];
-      comeback = wasBegun ? back : null;
+      [job, info, quality] = [made.id, made, ""];
+      comeback = wasBegun ? { ...back, since: Date.now() } : null;
       history.replaceState(null, "", "#job=" + job);
       return sync(true);
     } catch (e) {
@@ -361,7 +371,9 @@ function play() {                                // inside a tap: iOS allows sou
   begun = true;
   since = performance.now();
   cover("請稍候…", "載入影片中");
-  video.play().catch(() => { if (job) { begun = false; waiting(); } });
+  video.play().catch(() => {           // also when the keeper has stopped it: that is no refusal
+    if (job && video.paused && !keeper.busy && !comeback) { begun = false; waiting(); }
+  });
   if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({ title: info.title, artist: "LiveDub" });
   sync();
 }
@@ -384,7 +396,9 @@ function leave() {
   visit++;
   reporter.cancel();
   job = info = comeback = null;
-  [begun, held, quality, revived, gaveUp] = [false, 0, "", 0, false];
+  [begun, quality, revived] = [false, "", 0];
+  keeper.reset();
+  wait("");
   forgetCues();
   body.classList.remove("sideways", "filled");
   video.removeAttribute("src");
@@ -429,25 +443,25 @@ async function openVideo(url) {
 }
 
 // -- keeping picture and translation together -----------------------------------------------------------------------
-let gaveUp = false, nudged = 0;
+const LOADING = 20000;                 // ms a video may take to begin loading before it is asked for again
 function hold() {
-  if (!info || !begun || comeback) return;
-  const lead = info.ready_until - video.currentTime;
-  if (gaveUp && lead > 4) gaveUp = false;
-  const wait = !gaveUp && mustWait(video.currentTime, info.ready_until, info.duration, held > 0);
-  if (wait && !held && !video.paused) {
-    held = nudged = Date.now();
-    video.pause();
-  } else if (held && (!wait || Date.now() - held > GIVE_UP_WAITING)) {      // better without a translation than not at all
-    gaveUp = wait;
-    held = 0;
-    video.play().catch(() => {});
-  } else if (held && Date.now() - nudged > NUDGE) {          // no progress: do not rely on the report that is under way
-    nudged = Date.now();
-    sync(true);
+  if (!info || !begun) return;
+  if (comeback) {                      // nothing is shown yet
+    if (!quality || !comeback.play || Date.now() - comeback.since < LOADING) return;
+    loadVideo(comeback.at, true);
+    return wait("請點一下畫面繼續播放");
   }
-  $("wait").textContent = "翻譯補讀中…";
-  $("wait").hidden = !held;
+  const todo = keeper.step({ t: video.currentTime, ready: info.ready_until, duration: info.duration, paused: video.paused, now: Date.now() });
+  if (todo === "pause") video.pause();
+  if (todo === "play") { ctx?.resume(); video.play().catch(() => {}); }      // refused: the keeper asks again
+  if (todo === "report") sync();
+  if (todo === "reload") loadVideo(video.currentTime, true);
+  wait(keeper.label(video.paused));
+}
+
+function wait(text) {
+  if (text) $("wait").textContent = text;
+  $("wait").hidden = !text;
 }
 
 function tick() {
@@ -463,7 +477,7 @@ setInterval(() => {
     $("loading-time").textContent = waited ? ` · ${waited} 秒` : "";
   }
   tick();
-  $("toggle").textContent = video.paused && !held ? "▶" : "❚❚";
+  $("toggle").textContent = !moving() ? "▶" : "❚❚";
   if (document.activeElement !== $("seek") || video.paused === false) $("seek").value = video.currentTime;
   $("clock").textContent = `${clock(video.currentTime)} / ${clock(info?.duration || 0)}`;
 }, 80);
@@ -473,8 +487,13 @@ setInterval(() => sync(), 1000);
 function toggle() {
   if (!begun) return info && preparing(info, cues) === null ? play() : undefined;
   unlock();
-  if (held) { held = 0; return; }
-  video.paused ? video.play() : video.pause();
+  if (keeper.state === "hold") return keeper.reset();             // the viewer pauses while it waits
+  keeper.reset();
+  if (video.paused || comeback) {                // inside the tap, when iOS refuses nothing
+    if (comeback) Object.assign(comeback, { play: true, since: Date.now() });      // it begins to load only now
+    else keeper.resume(video.currentTime, Date.now());
+    video.play().catch(() => {});
+  } else video.pause();
 }
 $("begin").addEventListener("click", play);
 video.addEventListener("click", toggle);
@@ -635,7 +654,7 @@ $("key").addEventListener("click", async () => {
 
 // -- notifications, and arriving from one ----------------------------------------------------------------------------
 const worker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226l", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226m", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
 const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
@@ -727,12 +746,24 @@ async function start() {
   sent();
 }
 
+/** An app on the Home Screen comes back from the background as it was, for days: the page is not loaded again and would
+ *  never get a repair. Only while nothing is open, and once for each version. */
+async function renew() {
+  const mine = version(import.meta.url);
+  const now = version(await fetch("/theater", { cache: "no-store" }).then(r => r.ok ? r.text() : "", () => ""));
+  if (!now || !mine || now === mine || job || $("url").value || $("help").open || body.dataset.screen !== "open") return;
+  if (sessionStorage.getItem("renewed") === now) return;
+  sessionStorage.setItem("renewed", now);
+  location.reload();
+}
+
 /** A video the Shortcut has sent from this phone. */
 async function sent() {
   if (body.dataset.screen === "pair" || body.dataset.screen === "loading") return;
   try {
     const { job: id } = await api("cast");
-    if (id && id !== job) enter(id);
+    if (id && id !== job) return enter(id);
+    if (!job) await renew();
   } catch { /* the next time it comes to the front */ }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) sent(); });

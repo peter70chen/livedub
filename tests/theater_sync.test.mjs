@@ -1,7 +1,7 @@
 // node --test tests/theater_sync.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captionAt, clock, merge, mustWait, place, toLoad, preparing, RECENT, recall, remember, forget, pipOffered, Reporter, recoverable } from "../web/theater/sync.js";
+import { captionAt, clock, merge, mustWait, place, toLoad, preparing, RECENT, recall, remember, forget, pipOffered, Reporter, Keeper, version, recoverable } from "../web/theater/sync.js";
 
 const cues = [{ id: 1, start: 10, end: 13, voice: true }, { id: 2, start: 14, end: 16, voice: true }, { id: 3, start: 40, end: 42, voice: true }];
 
@@ -117,4 +117,104 @@ test("back from the lock screen the position is reported at once", () => {
 test("only what a new job can mend is tried again", () => {
   for (const code of ["failed_gone", "audio_interrupted", "stalled", "server_busy"]) assert.equal(recoverable(code), true);
   for (const code of ["quota", "youtube_unavailable", "live_not_supported", ""]) assert.equal(recoverable(code), false);
+});
+
+test("on a line slower than the limit an answer is heard in the end", () => {
+  let now = 0;
+  const r = new Reporter(8000, () => now);
+  r.begin();
+  now = 8000;
+  const slow = r.begin();                        // this one takes 12 s
+  now = 19999;
+  assert.equal(r.begin(), null);
+  assert.ok(r.valid(slow));
+  r.end(slow);
+  r.begin();
+  now += 8000;
+  assert.ok(r.begin());                          // and then the usual limit counts again
+});
+
+/** The page and a phone: `play(nth)` says what the player does when it is asked to: "go", "refuse" or "ignore". */
+function phone(play, ready = t => t < 30 ? 3 : 100) {
+  const k = new Keeper(), p = { t: 2, now: 0, paused: false, moves: true, plays: 0, reloads: 0, reports: 0, holds: 0, label: "", k };
+  p.run = seconds => {
+    for (const end = p.now + seconds * 1000; p.now < end; p.now += 100) {
+      if (!p.paused && p.moves) p.t += 0.1;
+      const todo = k.step({ t: p.t, ready: ready(p.now / 1000), duration: 483, paused: p.paused, now: p.now });
+      if (todo === "pause") { p.paused = true; p.holds++; }
+      if (todo === "report") p.reports++;
+      if (todo === "reload") { p.reloads++; p.moves = true; k.resume(p.t, p.now); }
+      if (todo === "play") {
+        const does = play(++p.plays);
+        if (does !== "refuse") [p.paused, p.moves] = [false, does === "go"];
+      }
+      p.label = k.label(p.paused);
+    }
+    return p;
+  };
+  return p;
+}
+const later = s => s < 10 ? 3 : 100;              // the translation is late, and there again after ten seconds
+
+test("the picture waits for the translation and goes on by itself", () => {
+  const p = phone(() => "go", later).run(5);
+  assert.deepEqual([p.holds, p.paused, p.label], [1, true, "翻譯補讀中…"]);
+  p.run(10);
+  assert.deepEqual([p.holds, p.plays, p.paused, p.label], [1, 1, false, ""]);
+  assert.ok(p.t > 7);
+});
+
+test("the stall: after the wait iOS refuses to play, and it is asked until the picture moves", () => {
+  const p = phone(n => n < 4 ? "refuse" : "go", later).run(30);
+  assert.deepEqual([p.plays, p.paused, p.label, p.k.busy], [4, false, "", false]);
+  assert.ok(p.t > 15);
+});
+
+test("accepted, but the picture stands still: asked again, then loaded anew", () => {
+  const p = phone(() => "ignore", later).run(60);
+  assert.equal(p.reloads, 1);
+  assert.ok(p.t > 30 && p.label === "");
+});
+
+test("when only a tap helps the page says so, and does not ask for ever", () => {
+  const p = phone(() => "refuse", later).run(120);
+  assert.deepEqual([p.plays, p.paused, p.label], [10, true, "請點一下畫面繼續播放"]);
+});
+
+test("without any news it asks the server, and goes on without a translation after 20 s", () => {
+  const p = phone(() => "go", () => 3).run(19);
+  assert.deepEqual([p.reports, p.paused], [2, true]);
+  p.run(60);
+  assert.deepEqual([p.holds, p.paused, p.label], [1, false, ""]);
+  assert.ok(p.t > 50);
+});
+
+test("a viewer who pauses is left alone, and a page that was asleep does not count the time", () => {
+  const p = phone(() => "go", () => 400).run(5);
+  p.paused = true;
+  p.run(300);
+  assert.deepEqual([p.plays, p.reloads, p.label], [0, 0, ""]);
+  p.paused = false;
+  p.run(1);
+  p.now += 600000;
+  p.run(1);
+  assert.deepEqual([p.plays, p.reloads], [0, 0]);
+});
+
+test("a picture that freezes while playing is loaded anew, on a slow line less and less often", () => {
+  const p = phone(() => "go", () => 400).run(5);
+  p.moves = false;
+  p.run(5);
+  assert.deepEqual([p.reloads, p.label], [0, "影片載入中…"]);
+  p.run(10);
+  assert.deepEqual([p.reloads, p.label], [1, ""]);
+  const k = new Keeper(), at = [];
+  for (let now = 0; now < 200000; now += 100) if (k.step({ t: 9, ready: 90, duration: 483, paused: false, now }) === "reload") at.push(now);
+  assert.ok(at.length === 4 && at[3] - at[2] > at[2] - at[1] && at[2] - at[1] > at[1] - at[0], String(at));
+});
+
+test("our own version is found in the page and in the address of the module", () => {
+  assert.equal(version('<script type="module" src="/theater/app.js?v=20261226m"></script>'), "20261226m");
+  assert.equal(version("https://example.org/theater/app.js?v=20261226m"), "20261226m");
+  assert.equal(version("<html>offline</html>"), "");
 });

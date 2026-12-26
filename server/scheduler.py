@@ -271,7 +271,8 @@ class Scheduler:
             if lane.active is None:
                 lane.active = lane.speech.popleft()
             return ("speech", lane, lane.active)
-        job = min(self.background, key=lambda j: j.priority, default=None)       # the first of the most important ones
+        # The first of the most important ones; captions a viewer is about to run out of go in between a sentence.
+        job = min(self.background, key=lambda j: (j.priority, not j.urgent), default=None)
         # A guess at what a guest is about to have said comes after everything the owner is waiting for.
         if lane := self._rotate(self.lanes, lambda l: l.partial and (job is None or l.priority <= job.priority)):
             guess, lane.partial = lane.partial, None

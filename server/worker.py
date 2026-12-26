@@ -68,8 +68,8 @@ class Background:
     """Work for the theater. `steps` is a generator that runs on the MLX thread; live work goes in between
     its steps. The awaited result is what it returns, or None if it was called off."""
 
-    def __init__(self, steps, priority: int, voice: str | None, done):
-        self.steps, self.priority, self.voice, self.done = steps, priority, voice, done
+    def __init__(self, steps, priority: int, voice: str | None, done, urgent: bool = False):
+        self.steps, self.priority, self.voice, self.done, self.urgent = steps, priority, voice, done, urgent
 
 
 class Worker:
@@ -523,14 +523,15 @@ class Worker:
                 self.engine.unload_voice()
 
     # -- theater ------------------------------------------------------------
-    async def background(self, steps, guest: bool, voice: str | None = None):
-        """Runs `steps` on the MLX thread when nothing live needs it. `voice`: they need that voice loaded."""
+    async def background(self, steps, guest: bool, voice: str | None = None, urgent: bool = False):
+        """Runs `steps` on the MLX thread when nothing live needs it. `voice`: they need that voice loaded.
+        `urgent`: goes in between the steps of a sentence that is being spoken."""
         future = self.loop.create_future()
 
         def done(result, error=None):
             if not future.done():
                 future.set_exception(error) if error else future.set_result(result)
-        job = Background(steps, int(guest), voice, done)
+        job = Background(steps, int(guest), voice, done, urgent)
         self.scheduler.put_background(job)
         try:
             return await future

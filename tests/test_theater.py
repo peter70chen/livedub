@@ -235,6 +235,28 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await asyncio.wait_for(guest, 1))      # told to ask again
         self.assertEqual(order[-1], "owner")
 
+    async def test_captions_that_are_running_out_do_not_wait_for_the_end_of_a_sentence(self):
+        w, order = self.b.worker, []
+
+        def sentence():
+            for _ in range(60):
+                order.append("voice")
+                time.sleep(0.002)
+                yield
+            return "spoken"
+
+        def caption():
+            order.append("caption")
+            return "text"
+            yield
+        for urgent in (True, False):
+            order.clear()
+            voice = asyncio.create_task(w.background(sentence(), False, "kokoro"))
+            await self.b.until(lambda: order)
+            self.assertEqual(await asyncio.wait_for(w.background(caption(), False, urgent=urgent), 2), "text")
+            self.assertEqual(await asyncio.wait_for(voice, 2), "spoken")       # and the sentence is not lost
+            self.assertEqual(order.index("caption") < 60, urgent)
+
     async def test_cancelled_work_leaves_nothing_behind(self):
         w, ended = self.b.worker, []
 

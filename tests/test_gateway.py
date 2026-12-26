@@ -241,7 +241,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await self.until(g, "session.ready")
         with s.cond:                             # the models' thread waits while we look
             for l in s.lanes:
-                l.partial = f"guess {l.priority}"
+                l.partial, l.preparation = f"guess {l.priority}", None       # what the new session may still have waiting
             s.background += [mock.Mock(priority=1), mock.Mock(priority=0)]
             picked = [s._pick() for _ in range(4)]
         self.assertEqual([(kind, job if kind == "partial" else job.priority) for kind, _, job in picked],
