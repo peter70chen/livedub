@@ -1,4 +1,4 @@
-import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261226j";
+import { RECENT, captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261226k";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -63,6 +63,7 @@ function note() {                      // only what YouTube has answered for, so
 
 function recent(list = stored()) {
   $("recent").hidden = !list.length;
+  $("recent-full").hidden = list.length < RECENT;
   $("recent-list").replaceChildren(...list.map(v => {
     const li = document.createElement("li"), again = element("button", "", "again"), drop = element("button", "×", "forget");
     again.type = drop.type = "button";
@@ -514,7 +515,22 @@ $("new").addEventListener("click", () => {
   screen("open");
 });
 
-$("url-clear").addEventListener("click", () => { $("url").value = ""; $("url").focus(); });     // ready to paste the next one
+let pasteTimer = 0;
+function pasteNote(text) {
+  clearTimeout(pasteTimer);
+  $("paste-note").textContent = text;
+  if (text) pasteTimer = setTimeout(() => { $("paste-note").textContent = ""; }, 4000);
+}
+$("url-clear").addEventListener("click", () => { $("url").value = ""; pasteNote(""); $("url").focus(); });     // ready for the next one
+$("url-paste").addEventListener("click", async () => {
+  pasteNote("");
+  try {
+    const text = (await navigator.clipboard.readText()).trim();       // the first thing in the tap: Safari asks then
+    if (!text) return pasteNote("剪貼簿是空的");
+    $("url").value = text;
+    $("url").focus();
+  } catch { pasteNote("讀不到剪貼簿，請長按輸入框貼上"); }
+});
 $("recent-clear").addEventListener("click", () => { store([]); recent([]); });
 
 $("cast-url").textContent = location.origin + "/api/v1/cast";
@@ -546,7 +562,7 @@ $("key").addEventListener("click", async () => {
 
 // -- notifications, and arriving from one ----------------------------------------------------------------------------
 const worker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226j", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226k", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
 const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));

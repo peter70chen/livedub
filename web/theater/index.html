@@ -12,8 +12,8 @@
 <link rel="manifest" href="/theater/manifest.json">
 <link rel="apple-touch-icon" href="/theater/icon-180.png">
 <link rel="icon" href="/theater/icon-192.png">
-<link rel="stylesheet" href="/theater/style.css?v=20261226j">
-<script type="module" src="/theater/app.js?v=20261226j"></script>
+<link rel="stylesheet" href="/theater/style.css?v=20261226k">
+<script type="module" src="/theater/app.js?v=20261226k"></script>
 </head>
 <body data-screen="loading">
 <header class="bar">
@@ -33,12 +33,16 @@
 </section>
 
 <section class="card" id="open">
-  <h1>貼上 YouTube 網址</h1>
+  <h1>YouTube 網址</h1>
   <form id="open-form">
     <div class="url-row">
-      <input id="url" type="text" inputmode="url" aria-label="YouTube 網址" placeholder="https://youtu.be/…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
-      <button type="button" id="url-clear">清除內容</button>
+      <input id="url" type="text" inputmode="url" aria-label="YouTube 網址" placeholder="YouTube 網址" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+      <div class="url-tools">
+        <button type="button" id="url-paste">貼上</button>
+        <button type="button" id="url-clear">清除</button>
+      </div>
     </div>
+    <p class="note" id="paste-note" role="status"></p>
     <div class="row">
       <label>影片語言
         <select id="source">
@@ -56,6 +60,7 @@
   <p class="error" id="open-error" role="alert"></p>
   <section id="recent" aria-labelledby="recent-title" hidden>
     <header><h2 id="recent-title">最近看過</h2><button type="button" id="recent-clear" class="quiet">清除</button></header>
+    <p class="note" id="recent-full" role="status" hidden>已滿 20 筆，請適量刪除以免佔用記憶體。</p>
     <ul id="recent-list"></ul>
   </section>
   <p class="account" id="account"></p>

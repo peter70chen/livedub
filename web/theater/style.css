@@ -29,7 +29,7 @@ code { font: 13px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; user-
 .card h1 { font-size: 26px; line-height: 1.25; margin: 0 0 10px; } .card p { color: var(--dim); }
 .card form { display: grid; gap: 14px; } #code { font-size: 22px; letter-spacing: .06em; text-align: center; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .row label { font-size: 14px; color: var(--dim); }
-.url-row { display: flex; gap: 8px; } .url-row input { flex: 1; min-width: 0; padding: 0 16px; } .url-row button { flex: none; padding: 0 12px; font-size: 14px; color: var(--dim); white-space: nowrap; }
+.url-row { display: flex; gap: 8px; } .url-row input { flex: 1; min-width: 0; padding: 0 16px; } .url-tools { flex: none; display: flex; gap: 6px; } .url-tools button { min-width: 52px; padding: 0 10px; font-size: 14px; color: var(--dim); white-space: nowrap; }
 .card p.error { color: var(--bad); min-height: 1.5em; }
 /* A long list scrolls here; the page itself has the height of the screen. A box that scrolls also cuts off what is drawn
    outside it, so it is 6px wider on each side than what it holds: room for the focus rings. */
@@ -37,6 +37,7 @@ code { font: 13px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; user-
 #recent header { display: flex; align-items: center; justify-content: space-between; }
 #recent h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--dim); }
 #recent header button { font-size: 14px; padding: 0 4px; }
+#recent-full { padding: 0 0 8px; color: var(--accent); }
 #recent ul { list-style: none; margin: 0; padding: 0; }
 #recent li { display: flex; align-items: center; border-top: 1px solid var(--line); }
 #recent li button { border: 0; border-radius: 0; background: none; }
