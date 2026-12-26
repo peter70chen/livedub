@@ -25,6 +25,7 @@ import numpy as np
 from . import numcheck, subtitles
 from .captions import MERGE_GAP, _END, join, split_tail
 from .engine import LANGUAGES, looks_hallucinated
+from .install import write_private
 from .taiwan import RejectedText
 from .topic import Topic
 from .vad import RATE, Segmenter, Tuning
@@ -335,7 +336,17 @@ class YouTube:
         if gone := missing_tools(self.root):
             raise TheaterError("missing_" + gone[0].replace("-", "_"))
         out = await youtube_metadata(self.root, self.id, timeout=60)
-        info = json.loads(out)
+        self._metadata(json.loads(out))
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(self.folder / "info.json", out)
+
+    def restore(self) -> None:
+        self._metadata(json.loads((self.folder / "info.json").read_bytes()))
+        video = self.folder / "video.mp4"
+        if video.is_file() and not video.is_symlink() and video.stat().st_size:
+            self.file = video
+
+    def _metadata(self, info) -> None:
         if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
             raise TheaterError("live_not_supported")
         self.title, self.duration = str(info.get("title") or "")[:200], float(info.get("duration") or 0)
@@ -343,8 +354,6 @@ class YouTube:
         self.language = language if language in LANGUAGES else None
         self.info = info
         self.direct, self.sound = choose(info, 720)
-        self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "info.json").write_bytes(out)
 
     async def fetch(self) -> None:
         """The sharp version, as one file that can be played from anywhere."""
@@ -356,6 +365,10 @@ class YouTube:
             "--max-filesize", "4G", "-o", str(out), timeout=3600)
         if code == 0 and out.exists():
             self.file = out
+
+    @property
+    def resolved(self) -> bool:
+        return bool(self.direct and promised(self._address(), "expire") >= time.time() + 60)
 
     @property
     def playable(self) -> bool:
@@ -455,14 +468,66 @@ class Job:
         self.breaks, self.broke_at = 0, -1e9     # interruptions in a row at about the same moment
         self._beat()
         self.language = None if self.source == "auto" else self.source
+        self.dormant = False
+        self.saved = now
         self.track = []
         self.topic = Topic()
         self.heard: list[str] = []
         self.wake = asyncio.Event()
         self.tasks: list[asyncio.Task] = []
 
+    def checkpoint(self) -> None:
+        """Publish a complete revision before clients can observe it. No credentials or media URLs."""
+        timeline = self.timeline
+        data = {"version": 1, "video": self.media.id, "invite": self.invite, "source": self.source,
+                "voice": self.voice, "language": self.language, "position": self.position,
+                "covered": timeline.covered, "rev": timeline.rev,
+                "cues": [{key: getattr(c, key) for key in Cue.__slots__} for c in timeline.cues]}
+        try:
+            write_private(self.media.folder / "cues.json", json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode())
+            self.saved = self.clock()
+        except OSError:
+            self.worker.count("theater_save_failed")
+
+    def restore(self, data: dict, age: float) -> None:
+        """An adopted job takes no GPU or guest slot until the viewer returns."""
+        self.media.restore()
+        self.language, self.position = data["language"], data["position"]
+        if self.language not in (None, *LANGUAGES) or not 0 <= self.position < 1e6:
+            raise ValueError("settings")
+        timeline = self.timeline
+        timeline.rev = data["rev"]
+        if type(timeline.rev) is not int or timeline.rev < 0:
+            raise ValueError("revision")
+        for a, b in data["covered"]:
+            if not 0 <= a < b < 1e6 or (timeline.covered and a <= timeline.covered[-1][1]):
+                raise ValueError("coverage")
+            timeline.covered.append((a, b))
+        seen, revisions = set(), set()
+        missing = []
+        for row in data["cues"]:
+            c = Cue(**row)
+            if (type(c.id) is not int or type(c.rev) is not int or not 0 < c.id <= c.rev <= timeline.rev
+                    or c.id in seen or c.rev in revisions or not 0 <= c.start < c.end < 1e6
+                    or (timeline.cues and c.start < timeline.cues[-1].start)
+                    or not isinstance(c.src, str) or not isinstance(c.zh, str) or type(c.caption_only) is not bool
+                    or not 0 <= c.seconds < 1e6 or type(c.tries) is not int or not 0 <= c.tries <= 3):
+                raise ValueError("cue")
+            seen.add(c.id)
+            revisions.add(c.rev)
+            timeline.cues.append(c)
+            if c.seconds:
+                pcm = self._voice_file(c.id)
+                if pcm.is_symlink() or not pcm.is_file() or pcm.stat().st_size != round(c.seconds * VOICE_RATE * 2):
+                    missing.append(c)
+        for c in missing:
+            timeline.voiced(c, 0)  # tell even a returning client to discard its old voice flag
+        self.synced = self.created = self.saved = self.clock() - age
+        self.dormant, self.state = True, "preparing"
+
     # -- life ---------------------------------------------------------------
     def start(self) -> None:
+        self.dormant = False
         self.tasks.append(asyncio.create_task(self._guarded(self._main)))
 
     async def _guarded(self, work) -> None:
@@ -486,14 +551,16 @@ class Job:
 
     async def _main(self) -> None:
         self.tasks.append(asyncio.create_task(self._warm()))
-        await self.media.resolve()
+        if not self.media.file and not getattr(self.media, "resolved", False):
+            await self.media.resolve()
         self.language = self.language or self.media.language
         self.topic = Topic.from_info(getattr(self.media, "info", {}))
         self.state = "preparing"
-        fetch = asyncio.create_task(self._fetch())
-        self.tasks.append(fetch)
-        if not self.media.sound and not self.media.direct:       # nothing to begin with until the file is here
-            await fetch
+        if not self.media.file:
+            fetch = asyncio.create_task(self._fetch())
+            self.tasks.append(fetch)
+            if not self.media.sound and not self.media.direct:
+                await fetch
         self.tasks.append(asyncio.create_task(self._guarded(self._speak)))
         self.track = await subtitles.load(getattr(self.media, "info", {}), self.language, self.media.duration)
         if self.track:
@@ -512,15 +579,29 @@ class Job:
         self.state, self.error = "error", code
         self.worker.report("theater_failed", error=code, at=round(self.position))
 
-    async def close(self) -> None:
+    async def close(self, preserve=False) -> None:
         for t in self.tasks:
             t.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
-        shutil.rmtree(self.media.folder, ignore_errors=True)
+        if preserve and self.state != "error" and self.timeline.covered:
+            if not self.dormant:
+                self.checkpoint()
+                last = time.time() - (self.clock() - max(self.created, self.synced))
+                with suppress(OSError):
+                    os.utime(self.media.folder / "cues.json", (last, last))
+        else:
+            shutil.rmtree(self.media.folder, ignore_errors=True)
 
     def sync(self, position: float, playing: bool) -> None:
         """The page reports once a second, and at once after a jump."""
         self.synced = self.clock()
+        if self.dormant:
+            self.created = self.synced
+            self.start()
+        if self.synced - self.saved >= 30:
+            with suppress(OSError):
+                os.utime(self.media.folder / "cues.json", None)
+            self.saved = self.synced
         if playing:
             self.played = self.synced
         self.position, self.playing = min(max(0.0, position), self.media.duration or position), playing
@@ -530,7 +611,7 @@ class Job:
     def open(self) -> bool:
         """Is anybody there? A video sent from the phone is prepared for two minutes before it is opened."""
         now = self.clock()
-        if self.state == "error":
+        if self.dormant or self.state == "error":
             return False
         if self.guest and now - self.played > GUEST_IDLE:
             return False
@@ -631,11 +712,11 @@ class Job:
             line = self.track[i] if i < len(self.track) else None
             if line is None or line.start >= min(limit, self.position + AHEAD):
                 self.timeline.cover(at, min(limit, line.start if line else limit))
+                self.checkpoint()
             else:
                 if not self.charge(line.end - line.start):
                     raise TheaterError("quota")
                 await self._translate(run, line.text, self.language, line.start, line.end)
-                self.timeline.cover(min(at, line.start), min(line.end, limit))
             run.done = self.timeline.gap(at)
 
     async def _reading(self) -> None:
@@ -742,6 +823,8 @@ class Job:
                 done = min(done, run.tail.start)
         self.timeline.cover(run.begin, max(done, run.done))
         run.done = self.timeline.gap(run.begin)
+        if last or self.clock() - self.saved >= 10:
+            self.checkpoint()
         return last or run.done >= limit
 
     async def _recognize(self, pcm: np.ndarray) -> tuple[str, str | None]:
@@ -802,6 +885,12 @@ class Job:
             return self.worker.engine.translate(prompt, source, context, self.id, hint=self.topic.hint)
             yield
 
+        def record(zh, caption_only=False):
+            self.timeline.add(start, end, text, zh).caption_only = caption_only
+            # Include silence preceding the cue, never an unfinished tail.
+            self.timeline.cover(min(run.begin, start), min(end, self.timeline.limit(run.done)))
+            self.checkpoint()
+
         # Schedule each attempt separately so live captions still take priority.
         for attempt in range(2):
             try:
@@ -809,7 +898,7 @@ class Job:
             except RejectedText as exc:
                 self.worker.count(f"theater_rejected_{exc}")
                 if attempt:
-                    self.timeline.add(start, end, text, text).caption_only = True
+                    record(text, caption_only=True)
                     return
             else:
                 if numcheck.check(text, zh):
@@ -817,14 +906,14 @@ class Job:
                 if attempt:
                     self.worker.count("theater_num_mismatch_after_retry")
                     # Prefer the contextual translation unless it was rejected.
-                    self.timeline.add(start, end, text, first_zh or zh)
+                    record(first_zh or zh)
                     return
                 first_zh = zh
                 self.worker.count("theater_num_mismatch")
                 prompt = numcheck.normalize_magnitudes(original)
             context = ()
 
-        self.timeline.add(start, end, text, zh)
+        record(zh)
         run.context.append((original, zh))
         if len(run.context) > CONTEXT:  # as in Session.remember, preserve the prefix on append
             del run.context[:-2]
@@ -868,6 +957,7 @@ class Job:
                 await asyncio.sleep(0.5 if self._in_time(cue, 0) else 0)
             elif pcm and self._store(cue, pcm):
                 self.timeline.voiced(cue, len(pcm) / 2 / VOICE_RATE)
+                self.checkpoint()
             else:
                 cue.tries += 1
 
@@ -877,7 +967,7 @@ class Job:
     def _store(self, cue: Cue, pcm: bytes) -> bool:
         """On disk: an hour is 170 MB, and the worker ends itself when it needs more than its share of memory."""
         try:
-            self._voice_file(cue.id).write_bytes(pcm)
+            write_private(self._voice_file(cue.id), pcm)
             return True
         except OSError:
             self.worker.count("theater_voice_errors")

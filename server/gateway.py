@@ -22,7 +22,7 @@ from aiohttp import web
 from . import wire
 from .invites import GUEST, OWNER, Invite, InviteStore, Refused
 from .scheduler import MAX_VOICE
-from .theater import LANGUAGES, Job, YouTube, missing_tools, video_id
+from .theater import LANGUAGES, VIDEO_ID, Job, TheaterError, YouTube, missing_tools, video_id
 from .webpush import Push
 
 # What a page may report about its player. Only these, only in these forms: no room for an address, a title or a name.
@@ -116,7 +116,6 @@ class Gateway:
         worker.gateway = self
 
     async def start(self) -> None:
-        shutil.rmtree(self.cache, ignore_errors=True)        # videos of the previous run
         sock = self.root / "run/gateway.sock"
         sock.unlink(missing_ok=True)
         for app, site in ((self.app(), lambda r: web.TCPSite(r, "127.0.0.1", self.port)),
@@ -127,7 +126,35 @@ class Gateway:
             await runner.setup()
             self.runners.append(runner)
             await self._listen(lambda: site(runner))
+        self._adopt()
         sock.chmod(0o600)                        # and run/ itself is 0700
+
+    def _adopt(self) -> None:
+        """Restore recent jobs using current invite permissions. Ignore incomplete downloads."""
+        self.store.sweep()
+        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for folder in self.cache.iterdir():
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            try:
+                path = folder / "cues.json"
+                age = max(0, time.time() - path.stat().st_mtime)
+                if age > 1800 or not re.fullmatch(r"[0-9a-f]{16}", folder.name) or path.is_symlink():
+                    raise ValueError("stale")
+                data = json.loads(path.read_bytes())
+                invite = self.store.by_id(data["invite"])
+                if (not invite or data["version"] != 1 or not VIDEO_ID.fullmatch(data["video"])
+                        or data["source"] not in ("auto", *LANGUAGES) or data["voice"] not in ("off", *MAX_VOICE)):
+                    raise ValueError("settings")
+                media = self.media(data["video"], folder, self.root, self.height)
+                job = Job(self.worker, media, folder.name, self._key(invite), invite.id, invite.tier == GUEST,
+                          data["source"], data["voice"], charge=lambda seconds, key=invite.id: self.charge(key, seconds))
+                job.restore(data, age)
+            except (ValueError, TypeError, AttributeError, KeyError, OSError, OverflowError, TheaterError):
+                shutil.rmtree(folder, ignore_errors=True)
+                continue
+            self.jobs[job.id] = job
+            self.worker.count("theater_adopted")
 
     @staticmethod
     async def _listen(site) -> None:
@@ -145,7 +172,7 @@ class Gateway:
             for s in list(r.sites):
                 await s.stop()
         for id in list(self.jobs):
-            self.remove(id)
+            self.remove(id, preserve=True)
         await asyncio.gather(*self._closing, return_exceptions=True)
         await asyncio.gather(*(r.cleanup() for r in self.runners))
 
@@ -155,7 +182,7 @@ class Gateway:
         for t in self._sending:
             t.cancel()
         for id in list(self.jobs):
-            self.remove(id)
+            self.remove(id, preserve=True)
         await asyncio.gather(*self._closing, return_exceptions=True)
         await self.http.close()
 
@@ -348,6 +375,8 @@ class Gateway:
         for j in mine:
             if j.media.id == id and j.state != "error" and (j.source, j.voice) == (source, voice):
                 j.created = j.played = j.clock()
+                if j.dormant:
+                    j.start()
                 return j
         for j in sorted(mine, key=lambda j: j.synced)[:max(0, len(mine) + 1 - (OWNER_JOBS if i.tier == OWNER else 1))]:
             self.remove(j.id)
@@ -373,9 +402,9 @@ class Gateway:
             raise web.HTTPNotFound(text='{"error": "no_such_job"}', content_type="application/json")
         return job
 
-    def remove(self, id: str) -> None:
+    def remove(self, id: str, preserve=False) -> None:
         if job := self.jobs.pop(id, None):
-            task = asyncio.ensure_future(job.close())
+            task = asyncio.ensure_future(job.close(preserve))
             self._closing.add(task)
             task.add_done_callback(self._closing.discard)
 
