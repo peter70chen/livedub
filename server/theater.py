@@ -350,10 +350,11 @@ class YouTube:
         if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
             raise TheaterError("live_not_supported")
         self.title, self.duration = str(info.get("title") or "")[:200], float(info.get("duration") or 0)
-        language = str(info.get("language") or "").split("-")[0]
+        self.direct, self.sound = choose(info, 720)
+        audio = self.sound or self.direct or {}
+        language = str(info.get("language") or audio.get("language") or "").split("-")[0]
         self.language = language if language in LANGUAGES else None
         self.info = info
-        self.direct, self.sound = choose(info, 720)
 
     async def fetch(self) -> None:
         """The sharp version, as one file that can be played from anywhere."""

@@ -23,14 +23,18 @@ def creator_url(info, source):
     tracks = info.get("subtitles")
     if not source or not isinstance(tracks, dict):
         return None
+    automatic = info.get("automatic_captions")
+    auto_urls = {t.get("url") for group in automatic.values() if isinstance(group, list)
+                 for t in group if isinstance(t, dict) and isinstance(t.get("url"), str)} if isinstance(automatic, dict) else set()
     for lang in sorted(tracks, key=lambda k: k != source):
         if not re.fullmatch(rf"{source}(?:-[a-zA-Z]{{2,4}})?", lang) or not isinstance(tracks[lang], list):
             continue
         for track in tracks[lang]:
-            if not isinstance(track, dict) or track.get("ext") != "vtt" or track.get("is_auto_generated"):
+            if (not isinstance(track, dict) or track.get("ext") != "vtt" or track.get("is_auto_generated")
+                    or track.get("is_auto") or track.get("kind") == "asr"):
                 continue
             url = track.get("url")
-            if not isinstance(url, str) or re.search(r"auto.generated|automatic|\bASR\b", str(track.get("name")), re.I):
+            if not isinstance(url, str) or url in auto_urls or re.search(r"auto.generated|automatic|\bASR\b", str(track.get("name")), re.I):
                 continue
             u = urlsplit(url)
             q = parse_qs(u.query, keep_blank_values=True)
@@ -61,6 +65,8 @@ def parse_vtt(raw: bytes, duration: float) -> list[Line]:
             raise ValueError("timing")
         start, end = map(_seconds, match.groups())
         body = " ".join(rows[1:])
+        if len(body) > 4096:
+            raise ValueError("oversize cue")
         text = clean_source(html.unescape(re.sub(r"<[^<>]*>", "", body)))
         if (end <= start or end > duration + 1 or end - start > 30 or (lines and start < lines[-1].end)
                 or "-->" in body or not text or len(text) > 500):

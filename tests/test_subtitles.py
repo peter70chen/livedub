@@ -14,6 +14,8 @@ VTT = b"WEBVTT\nKind: captions\n\n1\n00:00:00.500 --> 00:00:02.000 align:start\n
 
 
 @pytest.mark.parametrize("info", [
+    {"automatic_captions": TRACK, "subtitles": TRACK},
+    {"subtitles": {"en": [{"ext": "vtt", "url": URL, "kind": "asr"}]}},
     {}, {"automatic_captions": TRACK}, {"subtitles": {"ja": TRACK["en-US"]}},
     {"subtitles": {"en": [{"ext": "vtt", "url": URL + "&kind=asr"}]}},
     {"subtitles": {"en": [{"ext": "vtt", "url": URL + "&tlang=en"}]}},

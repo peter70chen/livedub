@@ -28,6 +28,7 @@ def test_video_metadata_is_bounded_and_only_in_first_instruction():
 
 @pytest.mark.parametrize("tag,language,text,fixed", [
     ("Finance", "en", "park it in tea bills", "park it in T-bills"),
+    ("Fed rate decision", "en", "the fad may raise interest rates", "the Fed may raise interest rates"),
     ("Inflation", "en", "the fad can't cut or hike rates", "the Fed can't cut or hike rates"),
     ("AI", "en", "open sores models", "open source models"),
     ("TSMC", "en", "without TSM see", "without TSMC"),
@@ -42,7 +43,7 @@ def test_repairs_require_domain_and_language(tag, language, text, fixed):
 
 
 @pytest.mark.parametrize("sentence", [
-    "The fad is kind of stuck.", "I bought tea and paid my tea bills.", "Look for open sores on your skin.",
+    "The fad is over. Banks may cut rates.", "The fad is kind of stuck.", "I bought tea and paid my tea bills.", "Look for open sores on your skin.",
     "These open sores hurt.", "Did TSM see it?", "The federal government sells T-bills.",
     "Tea bills keep rising.", "We invest in tea plantations.", "The fad faded.", "Open source software.",
 ])
