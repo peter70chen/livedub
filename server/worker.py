@@ -39,15 +39,19 @@ MAX_GUEST_CONCURRENT_STREAMS = 1                 # service.json: max_guest_strea
 
 
 def log(code: str, **fields) -> None:
-    print(json.dumps({"t": round(time.time(), 3), "event": code, **fields}), file=sys.stderr, flush=True)
+    print(json.dumps({"t": round(time.time(), 3), "event": code, **fields}, separators=(",", ":")), file=sys.stderr, flush=True)
 
 
-def die(code: int) -> None:
+def die(code: int, worker: Worker | None) -> None:
     """At once; the relay starts a new worker."""
     try:
-        kill_children()
+        if worker is not None:
+            worker.log_stats()
     finally:
-        os._exit(code)
+        try:
+            kill_children()
+        finally:
+            os._exit(code)
 
 
 def common_prefix(a: str, b: str, spaced: bool) -> str:
@@ -93,6 +97,9 @@ class Worker:
         self.loaded = False
         self.fatal: str | None = None
         self.used = self.voice_used = clock()
+        self._next_log = self.used + 60
+        self._logged_counters = {}
+        self._was_active = False
         self._shed_at = -1e9
         self._spoke = 0.0                        # time the caption in progress has given to voices
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -863,11 +870,35 @@ class Worker:
             self.loaded = False
             self.engine.unload()
 
-    def stats(self) -> dict:
+    def _metrics(self) -> dict:
+        """Safe even when the gateway or the inference thread has failed."""
         def pct(v, p):
             v = sorted(v)
             return round(v[-(-len(v) * p // 100) - 1], 3) if v else None
 
+        return {
+            "latency": {k: {"p50": pct(v, 50), "p95": pct(v, 95), "n": len(v)} for k, v in self.lat.items()},
+            "counters": dict(self.counters),
+        }
+
+    def log_stats(self, stats: dict | None = None) -> None:
+        """The relay directs stderr to logs/worker.log. No argument forces a final snapshot."""
+        if stats is None:
+            log("stats", final=True, **self._metrics())
+            return
+        gateway = stats["gateway"]
+        if stats["active"] or (isinstance(gateway, dict) and gateway["active"]):
+            self._was_active = True
+        now = self.clock()
+        if now < self._next_log:
+            return
+        self._next_log = now + 60
+        if self._was_active or stats["counters"] != self._logged_counters:
+            log("stats", counters=stats["counters"], latency=stats["latency"])
+            self._logged_counters = stats["counters"]
+        self._was_active = False
+
+    def stats(self) -> dict:
         r = self.reading
         return {
             "type": "stats", "models": self.engine.names(), "worker": self.fatal or "ok", "loaded": self.loaded,
@@ -879,8 +910,7 @@ class Worker:
             "footprint": r.footprint if r else 0, "footprint_peak": r.peak if r else 0, "footprint_cap": self.budget.cap,
             "pageins_per_s": round(r.pageins_per_s, 1) if r else 0,
             "qwen_cpu": round(r.qwen_cpu, 3) if r else 0, "pressure": r.pressure if r else 1,
-            "latency": {k: {"p50": pct(v, 50), "p95": pct(v, 95), "n": len(v)} for k, v in self.lat.items()},
-            "counters": dict(self.counters),
+            **self._metrics(),
             "guests": self.guests(), "guest_limit": self.max_guests,
             "gateway": self.gateway.health() if self.gateway else "off",
             "stalled_s": round(self.clock() - self.heartbeat, 1),
@@ -891,7 +921,8 @@ class Pipe:
     """stdout writer on its own thread so a slow relay cannot stall the loop."""
     LIMIT = 3 * 1024 * 1024
 
-    def __init__(self, fd: int):
+    def __init__(self, fd: int, worker: Worker | None = None):
+        self.worker = worker
         self.fd = fd
         self.q: queue.SimpleQueue = queue.SimpleQueue()
         self.size = 0
@@ -905,7 +936,7 @@ class Pipe:
         self.size += len(data)
         if self.size > self.LIMIT:
             log("relay_not_reading")
-            die(3)
+            die(3, self.worker)
         self.q.put(data)
 
     def _run(self) -> None:
@@ -921,12 +952,12 @@ class Pipe:
 
 
 async def open_gateway(worker: Worker, root: Path) -> None:
-    """Only if service.json has a gateway_port. Captions at home never depend on it."""
+    """A configured gateway is required. The relay backs off and retries on failure."""
     path = root / "run/service.json"
-    config = json.loads(path.read_text()) if path.exists() else {}
-    if not config.get("gateway_port"):
-        return
     try:
+        config = json.loads(path.read_text()) if path.exists() else {}
+        if not config.get("gateway_port"):
+            return
         from .gateway import Gateway
 
         gateway = Gateway(worker, root, config)
@@ -934,7 +965,8 @@ async def open_gateway(worker: Worker, root: Path) -> None:
         log("gateway_listening", port=config["gateway_port"])
     except Exception as exc:                     # noqa: BLE001 - a missing package, a port in use
         worker.gateway = None
-        log("gateway_unavailable", error=type(exc).__name__, detail=str(exc)[:200])
+        log("gateway_unavailable", error=type(exc).__name__, errno=getattr(exc, "errno", None))
+        die(6, worker)
 
 
 async def close_gateway(worker: Worker, timeout: float = STOP_WITHIN) -> None:
@@ -951,7 +983,6 @@ async def close_gateway(worker: Worker, timeout: float = STOP_WITHIN) -> None:
 async def serve(a, out_fd: int) -> int:
     guard = Guard()
     budget = Budget(guard.footprint)
-    pipe = Pipe(out_fd)
 
     def deliver(conn: int, kind: int, body: bytes) -> None:
         if worker.gateway and worker.gateway.owns(conn):
@@ -960,10 +991,11 @@ async def serve(a, out_fd: int) -> int:
             pipe.send(conn, kind, body)
 
     worker = Worker(Engine(a.models, mt=a.mt), Silero(a.models / "vad/onnx/model.onnx"), deliver, guard, budget=budget)
+    pipe = Pipe(out_fd, worker)
 
     def over_cap(footprint: int) -> None:
         log("over_memory_cap", footprint=footprint)
-        die(5)
+        die(5, worker)
 
     Watch(budget, over_cap).start()
     worker.loop = loop = asyncio.get_running_loop()
@@ -999,13 +1031,20 @@ async def serve(a, out_fd: int) -> int:
                 worker.slow_tick()
                 if worker.gateway:
                     worker.gateway.tick()
-                worker.send_json(0, worker.stats())
+                stats = worker.stats()
+                worker.log_stats(stats)
+                worker.send_json(0, stats)
                 if worker.fatal or worker.clock() - worker.heartbeat > 120:
                     log("exiting", reason=worker.fatal or "stalled")
-                    die(2)
+                    die(2, worker)
+
+    def tick_done(task):
+        if not task.cancelled():
+            log("tick_failed", error=type(task.exception()).__name__)
+            die(4, worker)
 
     task = asyncio.create_task(ticks())
-    task.add_done_callback(lambda t: t.cancelled() or (log("tick_failed", error=repr(t.exception())), die(4)))
+    task.add_done_callback(tick_done)
     try:
         await open_gateway(worker, a.models.resolve().parent if a.root is None else a.root)
         while True:
@@ -1024,6 +1063,7 @@ async def serve(a, out_fd: int) -> int:
         ending.append(True)                      # a SIGTERM from now on changes nothing
         await close_gateway(worker)
         worker.scheduler.stop()
+        worker.log_stats()
     return 0
 
 

@@ -302,6 +302,23 @@ def choose(info: dict, height: int) -> tuple[dict | None, dict | None]:
             max(sound, key=lambda f: (first(f), f.get("abr") or 0), default=None))
 
 
+async def youtube_metadata(root: Path, video: str, timeout: float) -> bytes:
+    """Use the same clients and failure codes in theater and in the standalone probe."""
+    tool = find_tool("yt-dlp", root)
+    if not tool:
+        raise TheaterError("missing_yt_dlp")
+    try:
+        code, out, err = await run(tool, "-J", "--no-playlist", "--no-warnings", *CLIENTS, "--",
+                                   f"https://www.youtube.com/watch?v={video}", timeout=timeout)
+    except asyncio.TimeoutError:
+        raise TheaterError("youtube_timeout") from None
+    if code:
+        text = err.decode(errors="replace").lower()
+        raise TheaterError("youtube_signin" if "sign in" in text or "bot" in text
+                           else "youtube_unavailable" if "unavailable" in text or "private" in text else "youtube_failed")
+    return out
+
+
 class YouTube:
     """One video. A small file that can be played at once comes first; the sharper one is fetched meanwhile."""
 
@@ -315,15 +332,7 @@ class YouTube:
     async def resolve(self) -> None:
         if gone := missing_tools(self.root):
             raise TheaterError("missing_" + gone[0].replace("-", "_"))
-        try:
-            code, out, err = await run(find_tool("yt-dlp", self.root), "-J", "--no-playlist", "--no-warnings", *CLIENTS, "--",
-                                       f"https://www.youtube.com/watch?v={self.id}", timeout=60)
-        except asyncio.TimeoutError:
-            raise TheaterError("youtube_timeout") from None
-        if code:
-            text = err.decode(errors="replace").lower()
-            raise TheaterError("youtube_signin" if "sign in" in text or "bot" in text
-                               else "youtube_unavailable" if "unavailable" in text or "private" in text else "youtube_failed")
+        out = await youtube_metadata(self.root, self.id, timeout=60)
         info = json.loads(out)
         if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
             raise TheaterError("live_not_supported")
