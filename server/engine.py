@@ -49,12 +49,12 @@ _W = "|".join([*_UNITS, *_SCALES])
 _SPOKEN = re.compile(rf"\b(?:{_W})(?:(?:[\s-]+(?:and\s+)?)(?:{_W}))+\b", re.I)
 
 
-def digits(text: str) -> str:
+def digits(text: str, *, small: bool = False) -> str:
     """'one thousand two hundred' -> '1,200'. The 4-bit translator misreads spelled-out
     English numbers from one hundred up; digits come through intact."""
     def value(m: re.Match) -> str:
         words = [w for w in re.split(r"[\s-]+", m.group().lower()) if w != "and"]
-        if not any(w in _SCALES for w in words):
+        if not small and not any(w in _SCALES for w in words):
             return m.group()
         total = group = 0
         last = None
@@ -71,7 +71,11 @@ def digits(text: str) -> str:
                 total, group, last = total + max(group, 1) * _SCALES[w], 0, 100
         return f"{total + group:,}"
 
-    return _SPOKEN.sub(value, text)
+    text = _SPOKEN.sub(value, text)
+    if small:
+        # Standalone "one" is often a pronoun ("the new one").
+        text = re.sub(r"\b(?!one\b)(?:" + "|".join(_UNITS) + r")\b", lambda m: str(_UNITS[m[0].lower()]), text, flags=re.I)
+    return text
 
 
 def looks_hallucinated(text: str, seconds: float) -> bool:

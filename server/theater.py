@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
+from . import numcheck
 from .captions import MERGE_GAP, _END, join, split_tail
 from .engine import LANGUAGES, looks_hallucinated
 from .taiwan import RejectedText
@@ -92,6 +93,7 @@ class Cue:
     rev: int
     seconds: float = 0.0         # length of its voice before fitting; 0: none
     tries: int = 0
+    caption_only: bool = False
 
 
 class Timeline:
@@ -537,7 +539,7 @@ class Job:
         if not self.media.playable or self.ready_until < min(self.position + READY, end - 0.5):
             return False
         first = next((c for c in self.timeline.cues if c.end > self.position), None)
-        return self.voice_note != "" or first is None or first.seconds > 0 or first.tries > 2 or first.start > self.position + READY
+        return self.voice_note != "" or first is None or first.caption_only or first.seconds > 0 or first.tries > 2 or first.start > self.position + READY
 
     @property
     def voice_note(self) -> str:
@@ -680,7 +682,11 @@ class Job:
             if not self.charge(span.voiced):
                 raise TheaterError("quota")
             text, detected = await self._recognize(span.pcm)
-            if any(c.isalnum() for c in text) and not looks_hallucinated(text, len(span.pcm) / RATE):
+            if not any(c.isalnum() for c in text):
+                continue
+            if looks_hallucinated(text, len(span.pcm) / RATE):
+                self.worker.count("theater_hallucination")
+            else:
                 await self._understood(run, text, self._language(detected, span.voiced), start, stop, span.forced)
         seg = run.segmenter
         if run.tail and (last or (not seg.open and run.begin + seg.position / RATE - run.tail.end > MERGE_GAP)):
@@ -745,20 +751,36 @@ class Job:
         await self._translate(run, t.text, self._language(None, 0), t.start, t.end)
 
     async def _translate(self, run: Run, text: str, source: str, start: float, end: float) -> None:
-        context = tuple(run.context)
+        prompt, context = text, tuple(run.context)
 
         def steps():
-            try:
-                return self.worker.engine.translate(text, source, context, self.id)
-            except RejectedText:
-                return ""
+            return self.worker.engine.translate(prompt, source, context, self.id)
             yield
-        zh = await self._compute(steps)
-        if zh:
-            self.timeline.add(start, end, text, zh)
-            run.context.append((text, zh))
-            if len(run.context) > CONTEXT:  # as in Session.remember, preserve the prefix on append
-                del run.context[:-2]
+
+        # Schedule each attempt separately so live captions still take priority.
+        for attempt in range(2):
+            try:
+                zh = await self._compute(steps)
+            except RejectedText as exc:
+                self.worker.count(f"theater_rejected_{exc}")
+                if attempt:
+                    self.timeline.add(start, end, text, text).caption_only = True
+                    return
+            else:
+                if numcheck.check(text, zh):
+                    break
+                if attempt:
+                    self.worker.count("theater_num_mismatch_after_retry")
+                    self.timeline.add(start, end, text, zh)
+                    return
+                self.worker.count("theater_num_mismatch")
+                prompt = numcheck.normalize_magnitudes(text)
+            context = ()
+
+        self.timeline.add(start, end, text, zh)
+        run.context.append((text, zh))
+        if len(run.context) > CONTEXT:  # as in Session.remember, preserve the prefix on append
+            del run.context[:-2]
 
     # -- voice --------------------------------------------------------------
     def _in_time(self, c: Cue, making: float = MAKING) -> bool:
@@ -770,7 +792,7 @@ class Job:
         for c in self.timeline.cues:
             if c.start > self.position + VOICE_AHEAD:
                 return None
-            if not c.seconds and c.tries < 3 and self._in_time(c):
+            if not c.caption_only and not c.seconds and c.tries < 3 and self._in_time(c):
                 near = c.start < self.position + READY
                 return c if near or self.ready_until > self.position + READY else None      # captions first
         return None

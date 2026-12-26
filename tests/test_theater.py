@@ -134,6 +134,60 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         j.start()
         return j
 
+    async def translated(self, *outputs):
+        j = Job(self.b.worker, FakeMedia(talk(1)), "j", "owner", "", False)
+        run = theater.Run(0, None, None)
+        run.context.append(("Before.", "之前。"))
+        self.b.engine.translate = mock.Mock(side_effect=outputs)
+        await j._translate(run, "100,000 chips", "en", 0, 3)
+        self.assertEqual(len(j.timeline.cues), 1)
+        self.assertEqual(j.timeline.cues[0].src, "100,000 chips")
+        return j, run
+
+    async def test_number_retry_normalizes_only_the_prompt(self):
+        j, run = await self.translated("1萬顆", "十萬顆")
+        self.assertEqual(self.b.engine.translate.call_args_list, [
+            mock.call("100,000 chips", "en", (("Before.", "之前。"),), "j"),
+            mock.call("10萬 chips", "en", (), "j")])
+        self.assertEqual(self.b.worker.counters["theater_num_mismatch"], 1)
+        self.assertEqual(j.timeline.cues[0].zh, "十萬顆")
+        self.assertEqual(run.context[-1], ("100,000 chips", "十萬顆"))
+
+    async def test_persistent_mismatch_is_visible_but_not_remembered(self):
+        j, run = await self.translated("1萬顆", "5萬顆")
+        self.assertEqual(self.b.worker.counters["theater_num_mismatch_after_retry"], 1)
+        self.assertEqual(j.timeline.cues[0].zh, "5萬顆")
+        self.assertEqual(run.context, [("Before.", "之前。")])
+
+    async def test_rejected_retry_can_recover(self):
+        j, run = await self.translated(theater.RejectedText("empty"), "10萬顆")
+        self.b.engine.translate.assert_called_with("100,000 chips", "en", (), "j")
+        self.assertEqual(self.b.worker.counters["theater_rejected_empty"], 1)
+        self.assertEqual(run.context[-1], ("100,000 chips", "10萬顆"))
+
+    async def test_rejected_twice_shows_source_without_waiting_for_voice(self):
+        j, run = await self.translated(theater.RejectedText("truncated"), theater.RejectedText("untranslated"))
+        self.assertEqual(self.b.worker.counters["theater_rejected_truncated"], 1)
+        self.assertEqual(self.b.worker.counters["theater_rejected_untranslated"], 1)
+        self.assertEqual(j.timeline.cues[0].zh, "100,000 chips")
+        self.assertEqual(run.context, [("Before.", "之前。")])
+        j.timeline.cover(0, j.media.duration)
+        self.assertTrue(j._enough())
+        self.assertIsNone(j._next_silent())
+
+    async def test_rejection_and_mismatch_share_one_retry(self):
+        j, run = await self.translated(theater.RejectedText("empty"), "1萬顆")
+        self.assertEqual(self.b.engine.translate.call_count, 2)
+        self.assertEqual(j.timeline.cues[0].zh, "1萬顆")
+        self.assertEqual(run.context, [("Before.", "之前。")])
+
+    async def test_hallucination_is_counted(self):
+        self.b.engine.script[0.5] = ["no no no no no"]
+        j = self.job(talk(1))
+        await self.b.until(lambda: j.ready_until >= j.media.duration)
+        self.assertEqual(self.b.worker.counters["theater_hallucination"], 1)
+        self.assertFalse(j.timeline.cues)
+
     async def test_context_grows_to_three_then_keeps_last_two(self):
         self.b.engine.script[0.5] = [f"Sentence {i}." for i in range(6)]
         j = self.job(talk(6))

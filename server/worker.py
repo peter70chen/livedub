@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import wire
+from . import numcheck, wire
 from .captions import Piece
 from .engine import Engine, looks_hallucinated
 from .guard import Guard, Reading
@@ -411,6 +411,8 @@ class Worker:
             s.event("segment.rejected", segment=segment, code=error, replaces=replaces)
         else:
             self.count("captions")
+            if not numcheck.check(piece.text, zh):
+                self.count("num_mismatch")
             s.event("caption.final", segment=segment, replaces=replaces, source=source, target="zh-TW",
                     text=zh, incomplete=piece.incomplete, forced=job.span.forced,
                     start_us=job.span.start * 1_000_000 // RATE, end_us=end_us,

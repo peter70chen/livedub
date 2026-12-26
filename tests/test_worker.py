@@ -20,6 +20,16 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.b.worker.scheduler.stop()
         self.b.worker.thread.join(2)
 
+    async def test_live_number_mismatch_only_counts(self):
+        self.b.engine.script[0.5] = ["100,000 chips."]
+        self.b.engine.written["100,000 chips."] = ["一萬顆。"]
+        c = Client(self.b, 1)
+        await self.b.ready(c)
+        c.feed(np.concatenate([tone(2), tone(0.8, 0)]))
+        await self.b.until(lambda: c.of("caption.final"))
+        self.assertEqual(self.b.worker.counters["num_mismatch"], 1)
+        self.assertEqual(len(self.b.engine.contexts), 1)
+
     async def test_caption_only_session_never_calls_tts(self):
         c = Client(self.b, 1)
         await self.b.ready(c)
