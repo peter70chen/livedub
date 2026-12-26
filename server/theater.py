@@ -761,6 +761,7 @@ class Job:
 
     async def _translate(self, run: Run, text: str, source: str, start: float, end: float) -> None:
         prompt, context = text, tuple(run.context)
+        first_zh = None
 
         def steps():
             return self.worker.engine.translate(prompt, source, context, self.id)
@@ -780,8 +781,10 @@ class Job:
                     break
                 if attempt:
                     self.worker.count("theater_num_mismatch_after_retry")
-                    self.timeline.add(start, end, text, zh)
+                    # Prefer the contextual translation unless it was rejected.
+                    self.timeline.add(start, end, text, first_zh or zh)
                     return
+                first_zh = zh
                 self.worker.count("theater_num_mismatch")
                 prompt = numcheck.normalize_magnitudes(text)
             context = ()

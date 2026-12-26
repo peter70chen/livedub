@@ -66,7 +66,11 @@ _COUNTED = r"(?:分鐘|小時|秒|天|週|周|個|倍|年|歲|次|人|位|家|�
 _FIGURE = re.compile(rf"""
     (?<![A-Za-z0-9_.,]) (?<![A-Za-z0-9]-) (?<!\d[:/–—])
     (?P<about>[~～](?=[$€£\d]|NT|US|HK))?
-    (?P<sign>(?<![A-Za-z0-9_\]\)])[-−+](?=[$\d]|NT\$|US\$))?
+    (?P<sign>
+        (?<![\w\]\)%％])[-−+]
+        | (?:(?<=[降跌減])|(?<=[降跌減]了)|(?<=減少)|(?<=減少了))[-−]
+        | (?<=[{_HAN}])(?<![年月日號點時分秒季週周度元%％])[-−](?={_N}[ ]?(?:度|°[CF]|℃))
+    )?
     (?:(?P<cur>(?:NT|US|HK)\$|\$|€|£)[ ]?)?
     (?P<a>{_N})
     (?: (?P<pa>[%％])? [ ]? (?P<sep>[–—~～〜]|-|至|到) [ ]? \$? (?P<b>{_N}) )?
@@ -111,7 +115,7 @@ def _say(m: re.Match) -> str:
     else:
         out += _UNIT.get(suffix, "")
     sign = {"-": "負", "−": "負", "+": "正"}.get(m["sign"] or "", "")
-    if sign == "負" and re.search(r"(?:下跌|減少|降)了?\s*$", m.string[:m.start()]):
+    if sign == "負" and re.search(r"(?:減少|[降跌減])了?\s*$", m.string[:m.start()]):
         sign = ""
     if cur:
         before, unit = _CURRENCY[cur]
@@ -121,11 +125,19 @@ def _say(m: re.Match) -> str:
     return _MARK + ("大約" if m["about"] else "") + out
 
 
-_CLOCK = re.compile(r"(?<![A-Za-z0-9:/])([01]?\d|2[0-3]):([0-5]\d)(?![A-Za-z0-9:/])")
-_FRACTION = re.compile(r"(?<![A-Za-z0-9./])([1-9]\d?)/([1-9]\d?)(?![A-Za-z0-9/日月號])")
+_CLOCK = re.compile(r"(?<![A-Za-z0-9:/])(0?[1-9]|1\d|2[0-3]):([0-5]\d)"
+                    r"(?=(?:[AP]M)?(?![A-Za-z0-9:/]))(\s*分)?", re.I)
+_CLOCK_BEFORE = re.compile(r"(?:上午|下午|早上|晚上|凌晨|中午|今天|明天|到|至|從)$")
+_CLOCK_AFTER = re.compile(r"\s*(?:[AP]M(?![A-Za-z0-9])|開始|開會|起飛|截止)", re.I)
+_FRACTION = re.compile(r"(?<![A-Za-z0-9./])([1-9]\d?)/([1-9]\d?)(?![A-Za-z0-9/日月號]|\s*(?:上映|開始|截止|當天))")
 
 
 def _clock(m: re.Match) -> str:
+    before = m.string[:m.start()].rstrip()
+    if re.search(r"比[例分數值率]?[是為]?$", before):
+        return m[0]
+    if not (m[3] or _CLOCK_BEFORE.search(before) or _CLOCK_AFTER.match(m.string, m.end())):
+        return m[0]
     h, minute = int(m[1]), int(m[2])
     hour = "兩" if h == 2 else _integer(h)
     return _MARK + hour + "點" + (_number(m[2]) + "分" if minute else "整")

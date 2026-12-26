@@ -153,10 +153,10 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(j.timeline.cues[0].zh, "十萬顆")
         self.assertEqual(run.context[-1], ("100,000 chips", "十萬顆"))
 
-    async def test_persistent_mismatch_is_visible_but_not_remembered(self):
+    async def test_persistent_mismatch_shows_first_translation_without_remembering_it(self):
         j, run = await self.translated("1萬顆", "5萬顆")
         self.assertEqual(self.b.worker.counters["theater_num_mismatch_after_retry"], 1)
-        self.assertEqual(j.timeline.cues[0].zh, "5萬顆")
+        self.assertEqual(j.timeline.cues[0].zh, "1萬顆")
         self.assertEqual(run.context, [("Before.", "之前。")])
 
     async def test_rejected_retry_can_recover(self):

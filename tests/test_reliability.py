@@ -39,12 +39,13 @@ def test_minute_snapshots_when_active_or_changed(capsys):
         assert json.loads(capsys.readouterr().err)["event"] == "stats"
 
 
-def test_gateway_failure_logs_final_snapshot_and_exits(tmp_path, capsys):
+@pytest.mark.parametrize("error", [OSError("private details"), ImportError("private details", name="aiohttp")])
+def test_gateway_failure_logs_final_snapshot_and_exits(tmp_path, capsys, error):
     w = make_worker()
     w.count("captions", 2)
     (tmp_path / "run").mkdir()
     (tmp_path / "run/service.json").write_text('{"gateway_port":12345}')
-    with patch("server.gateway.Gateway.start", new=AsyncMock(side_effect=OSError("private details"))), \
+    with patch("server.gateway.Gateway.start", new=AsyncMock(side_effect=error)), \
             patch.object(worker, "kill_children") as kill, patch.object(worker.os, "_exit", side_effect=SystemExit) as exit:
         with pytest.raises(SystemExit):
             asyncio.run(worker.open_gateway(w, tmp_path))
@@ -54,6 +55,8 @@ def test_gateway_failure_logs_final_snapshot_and_exits(tmp_path, capsys):
     assert "private details" not in output
     failure, final = map(json.loads, output.splitlines())
     assert failure["event"] == "gateway_unavailable"
+    assert failure["error"] == type(error).__name__
+    assert failure.get("name") == getattr(error, "name", None)
     assert final["event"] == "stats" and final["final"]
     assert final["counters"] == {"captions": 2}
 

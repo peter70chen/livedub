@@ -965,7 +965,8 @@ async def open_gateway(worker: Worker, root: Path) -> None:
         log("gateway_listening", port=config["gateway_port"])
     except Exception as exc:                     # noqa: BLE001 - a missing package, a port in use
         worker.gateway = None
-        log("gateway_unavailable", error=type(exc).__name__, errno=getattr(exc, "errno", None))
+        log("gateway_unavailable", error=type(exc).__name__, errno=getattr(exc, "errno", None),
+            name=getattr(exc, "name", None) if isinstance(exc, ImportError) else None)
         die(6, worker)
 
 
