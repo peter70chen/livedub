@@ -1,8 +1,9 @@
-import { RECENT, captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261226k";
+import { RECENT, Reporter, recoverable, captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261226l";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
 const DUCKED = 0.18, GIVE_UP_WAITING = 20000;
+const NUDGE = 8000, SOUND_LIMIT = 15000, REVIVALS = 3, SERVER_AWAY = 30;       // ms, ms, times in a row, attempts
 
 const MESSAGES = {
   invalid_invite: "邀請碼不正確、已使用過或已過期，請向屋主索取新的", invalid_ticket: "登入連結已過期，請重新從 LiveDub App 開啟",
@@ -12,6 +13,7 @@ const MESSAGES = {
   youtube_signin: "YouTube 要求登入驗證，伺服器目前抓不到這部影片", youtube_unavailable: "這部影片無法觀看或是私人影片",
   youtube_failed: "無法解析這部影片。伺服器的 yt-dlp 可能需要更新", youtube_timeout: "YouTube 沒有回應，請再試一次",
   video_unavailable: "無法取得影片畫面", audio_unavailable: "無法讀取影片的聲音", audio_interrupted: "影片連線一直中斷，請稍後再試",
+  stalled: "翻譯中斷且無法自動恢復，請再開一次", server_busy: "翻譯主機記憶體不足，請稍後再試", failed_gone: "翻譯主機已重新啟動，請再開一次",
   quota: "今天的使用時間已用完，明天會自動恢復", guest_capacity: "翻譯主機目前滿載，請稍後再試",
 };
 const NOTES = {
@@ -27,9 +29,9 @@ const keep = change => { Object.assign(prefs, change); localStorage.setItem("pre
 
 let job = null, info = null, cues = [], rev = 0, begun = false, held = 0, shown = null, following = true;
 
-async function api(path, data, method = data ? "POST" : "GET") {
+async function api(path, data, method = data ? "POST" : "GET", signal = undefined) {
   const r = await fetch("/api/v1/" + path, {
-    method, headers: data ? { "Content-Type": "application/json" } : {}, body: data && JSON.stringify(data), credentials: "same-origin",
+    signal, method, headers: data ? { "Content-Type": "application/json" } : {}, body: data && JSON.stringify(data), credentials: "same-origin",
   });
   const reply = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(reply.error || "http_" + r.status), { status: r.status });
@@ -123,7 +125,9 @@ function load(c) {
   if (sounds.has(key)) return;
   const mine = job;                    // cue numbers begin again with every video
   const url = `/api/v1/theater/jobs/${job}/audio/${c.id}.wav?speed=${speed()}`;
-  sounds.set(key, fetch(url).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b))
+  const late = new AbortController();   // a request that never ends would silence this sentence for good
+  setTimeout(() => late.abort(), SOUND_LIMIT);
+  sounds.set(key, fetch(url, { signal: late.signal }).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b))
     .then(b => { if (mine === job) sounds.set(key, b); }, () => setTimeout(() => { if (mine === job) sounds.delete(key); }, 2000)));
 }
 
@@ -242,37 +246,94 @@ function filter() {
 $("find").addEventListener("input", filter);
 
 // -- the video on the server ---------------------------------------------------------------------------------------
-let quality = "", busy = false;
+let quality = "";
+const reporter = new Reporter();
+let comeback = null;                   // {at, play}: where to go on once the video of a new job has loaded
+let visit = 0, revived = 0;            // changes with every video that is opened; new jobs in a row for this one
+const where = () => comeback ? comeback.at : video.currentTime || 0;
 function setVideo() {
   // The sharp file replaces the first one only while nothing is playing: a new address interrupts the picture.
   const best = info.video[0];
-  if (!best || best === quality || (quality && begun && (!video.paused || held > 0))) return;
-  const t = video.currentTime;
+  if (!best || best === quality || (quality && begun && !comeback && (!video.paused || held > 0))) return;
+  const t = where(), mine = job;
   quality = best;
   video.src = `/api/v1/theater/jobs/${job}/video?q=${best}`;
-  if (t > 0.5) video.addEventListener("loadedmetadata", () => { video.currentTime = t; }, { once: true });
+  if (t > 0.5 || comeback) video.addEventListener("loadedmetadata", () => {
+    if (mine !== job) return;
+    video.currentTime = t;
+    const back = comeback;
+    comeback = null;
+    if (back?.play) video.play().catch(() => {});
+  }, { once: true });
+  if (comeback?.play) video.play().catch(() => {});        // an iPhone loads nothing before it is asked to play
 }
 
-async function sync() {
-  if (!job || busy) return;
-  busy = true;
+/** Tells the server where we are, which is what keeps it reading ahead, and brings the news. */
+async function sync(force = false) {
+  if (!job) return;
+  const turn = reporter.begin(force);
+  if (!turn) return;
   const mine = job;
   try {
-    const reply = await api(`theater/jobs/${mine}/sync`, { position: video.currentTime || 0, playing: begun && (!video.paused || held > 0), since: rev });
-    if (mine !== job) return;
+    const playing = begun && (comeback ? comeback.play : !video.paused || held > 0);
+    const reply = await api(`theater/jobs/${mine}/sync`, { position: where(), playing, since: rev }, "POST", turn.signal);
+    if (mine !== job || !reporter.valid(turn)) return;
     info = reply;
     rev = info.rev;
     received(info.cues);
-    if (info.state === "error") return failed(info.error);
+    if (info.state === "error") return recoverable(info.error) ? revive(info.error) : failed(info.error);
+    if (info.ready_until > revivedAt + 60) revived = 0;
     note();
     setVideo();
     status();
   } catch (e) {
+    if (mine !== job || !reporter.valid(turn)) return;       // another report has taken its place
     if (e.status === 401) signedOut("unauthorized");
-    else if (e.status === 404) failed("failed_gone");
+    else if (e.status === 404) revive("failed_gone");
     else if (e.status) $("note").textContent = say(e.message);
     else $("note").textContent = "連線中斷，重新連線中…";
-  } finally { busy = false; }
+  } finally { reporter.end(turn); }
+}
+// Timers stand still while the phone is locked. The server hears of us as soon as we are back.
+for (const e of ["pageshow", "online", "focus"]) addEventListener(e, () => sync(true));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(true); });
+
+let revivedAt = 0;
+/** The same video in a new job, going on where it was: nobody has to open it again because the server restarted. */
+async function revive(code) {
+  if (!info?.video_id || revived >= REVIVALS) return failed(code);
+  const url = `https://youtu.be/${info.video_id}`, back = { at: where(), play: comeback ? comeback.play : !video.paused || held > 0 };
+  const wasBegun = begun, mine = ++visit;
+  revived++;
+  revivedAt = back.at;
+  reporter.cancel();
+  job = null;                          // the interval leaves everything alone until there is a new one
+  video.pause();
+  $("wait").textContent = "重新連線中…";
+  $("wait").hidden = !wasBegun;
+  for (let left = SERVER_AWAY; ; left--) {
+    try {
+      const made = await api("theater/jobs", { url, source: prefs.source, voice: prefs.voice }, "POST", limited(10000));
+      if (mine !== visit) return;
+      forgetCues();
+      [job, info, quality, held, gaveUp] = [made.id, made, "", 0, false];
+      comeback = wasBegun ? back : null;
+      history.replaceState(null, "", "#job=" + job);
+      return sync(true);
+    } catch (e) {
+      if (mine !== visit) return;
+      if (e.status === 401) return signedOut("unauthorized");
+      if ((e.status && e.status < 500) || !left) return failed(e.status ? e.message : code);
+      await new Promise(r => setTimeout(r, 2000));           // it is still starting
+      if (mine !== visit) return;
+    }
+  }
+}
+
+function limited(ms) {
+  const c = new AbortController();
+  setTimeout(() => c.abort(), ms);
+  return c.signal;
 }
 
 // -- until the first picture ------------------------------------------------------------------------------------------
@@ -320,8 +381,19 @@ function failed(code) {
 }
 
 function leave() {
-  job = info = shown = null;
-  [cues, rev, begun, held, quality] = [[], 0, false, 0, ""];
+  visit++;
+  reporter.cancel();
+  job = info = comeback = null;
+  [begun, held, quality, revived, gaveUp] = [false, 0, "", 0, false];
+  forgetCues();
+  body.classList.remove("sideways", "filled");
+  video.removeAttribute("src");
+  video.load();
+}
+
+function forgetCues() {                // their numbers begin again with every job
+  shown = null;
+  [cues, rev] = [[], 0];
   hush();
   sounds.clear();
   done.clear();
@@ -330,9 +402,6 @@ function leave() {
   $("lines").replaceChildren();
   $("overlay").replaceChildren();
   $("now-zh").textContent = $("now-src").textContent = "";
-  body.classList.remove("sideways", "filled");
-  video.removeAttribute("src");
-  video.load();
 }
 
 function enter(id) {
@@ -360,20 +429,24 @@ async function openVideo(url) {
 }
 
 // -- keeping picture and translation together -----------------------------------------------------------------------
-let gaveUp = false;
+let gaveUp = false, nudged = 0;
 function hold() {
-  if (!info || !begun) return;
+  if (!info || !begun || comeback) return;
   const lead = info.ready_until - video.currentTime;
   if (gaveUp && lead > 4) gaveUp = false;
   const wait = !gaveUp && mustWait(video.currentTime, info.ready_until, info.duration, held > 0);
   if (wait && !held && !video.paused) {
-    held = Date.now();
+    held = nudged = Date.now();
     video.pause();
   } else if (held && (!wait || Date.now() - held > GIVE_UP_WAITING)) {      // better without a translation than not at all
     gaveUp = wait;
     held = 0;
-    video.play();
+    video.play().catch(() => {});
+  } else if (held && Date.now() - nudged > NUDGE) {          // no progress: do not rely on the report that is under way
+    nudged = Date.now();
+    sync(true);
   }
+  $("wait").textContent = "翻譯補讀中…";
   $("wait").hidden = !held;
 }
 
@@ -394,7 +467,7 @@ setInterval(() => {
   if (document.activeElement !== $("seek") || video.paused === false) $("seek").value = video.currentTime;
   $("clock").textContent = `${clock(video.currentTime)} / ${clock(info?.duration || 0)}`;
 }, 80);
-setInterval(sync, 1000);
+setInterval(() => sync(), 1000);
 
 // -- controls ------------------------------------------------------------------------------------------------------
 function toggle() {
@@ -511,7 +584,7 @@ $("new").addEventListener("click", () => {
   const old = job;
   leave();
   history.replaceState(null, "", "/theater");
-  api(`theater/jobs/${old}`, null, "DELETE").catch(() => {});
+  if (old) api(`theater/jobs/${old}`, null, "DELETE").catch(() => {});
   screen("open");
 });
 
@@ -562,7 +635,7 @@ $("key").addEventListener("click", async () => {
 
 // -- notifications, and arriving from one ----------------------------------------------------------------------------
 const worker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226k", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226l", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
 const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));

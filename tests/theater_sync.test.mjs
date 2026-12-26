@@ -1,7 +1,7 @@
 // node --test tests/theater_sync.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captionAt, clock, merge, mustWait, place, toLoad, preparing, RECENT, recall, remember, forget, pipOffered } from "../web/theater/sync.js";
+import { captionAt, clock, merge, mustWait, place, toLoad, preparing, RECENT, recall, remember, forget, pipOffered, Reporter, recoverable } from "../web/theater/sync.js";
 
 const cues = [{ id: 1, start: 10, end: 13, voice: true }, { id: 2, start: 14, end: 16, voice: true }, { id: 3, start: 40, end: 42, voice: true }];
 
@@ -89,4 +89,32 @@ test("picture in picture is hidden only where it cannot work", () => {
   assert.equal(pipOffered(4, true, true), true);             // Safari
   assert.equal(pipOffered(0, false, true), true);            // Safari, no picture yet: cannot tell
   assert.equal(pipOffered(4, false, true), false);           // iPhone Home Screen app
+});
+
+test("one report at a time, and one that never ends does not stop the next", () => {
+  let now = 0;
+  const r = new Reporter(8000, () => now), frozen = r.begin();
+  now = 7999;
+  assert.equal(r.begin(), null);
+  now = 8000;                                    // the request was frozen with the page: the position is sent again
+  const next = r.begin();
+  assert.ok(next && frozen.signal.aborted && !next.signal.aborted);
+  assert.equal(r.valid(frozen), false);          // an answer to it that still arrives is ignored
+  r.end(frozen);                                 // and its end is not the end of the new one
+  assert.equal(r.valid(next), true);
+  assert.equal(r.begin(), null);
+  r.end(next);
+  assert.ok(r.begin());
+});
+
+test("back from the lock screen the position is reported at once", () => {
+  const r = new Reporter(8000, () => 0), old = r.begin(), now = r.begin(true);
+  assert.ok(old.signal.aborted && r.valid(now));
+  r.cancel();
+  assert.ok(now.signal.aborted && r.begin());
+});
+
+test("only what a new job can mend is tried again", () => {
+  for (const code of ["failed_gone", "audio_interrupted", "stalled", "server_busy"]) assert.equal(recoverable(code), true);
+  for (const code of ["quota", "youtube_unavailable", "live_not_supported", ""]) assert.equal(recoverable(code), false);
 });

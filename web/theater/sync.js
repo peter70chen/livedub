@@ -88,6 +88,30 @@ export function mustWait(t, readyUntil, duration, held) {
   return readyUntil - t < (held ? 4 : 0.4);
 }
 
+/**
+ * One report to the server at a time, but never one that keeps the next from being sent: iOS may freeze a request together
+ * with the page and not finish it afterwards, and a server that hears nothing stops reading ahead.
+ */
+export class Reporter {
+  constructor(limit = 8000, now = () => Date.now()) { Object.assign(this, { limit, now, turn: null, since: 0 }); }
+
+  /** An AbortController for a new report, or null while one is under way. `force`: do not wait for that one. */
+  begin(force = false) {
+    if (this.turn && !force && this.now() - this.since < this.limit) return null;
+    this.turn?.abort();
+    this.since = this.now();
+    return this.turn = new AbortController();
+  }
+
+  /** Is this still the report that counts? */
+  valid(turn) { return this.turn === turn && !turn.signal.aborted; }
+  end(turn) { if (this.turn === turn) this.turn = null; }
+  cancel() { this.turn?.abort(); this.turn = null; }
+}
+
+/** What a new job for the same video can mend: the server has restarted, or gave up on a connection. */
+export const recoverable = code => ["failed_gone", "audio_interrupted", "stalled", "server_busy"].includes(code);
+
 export function clock(t) {
   t = Math.max(0, Math.floor(t));
   const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(t % 60).padStart(2, "0");

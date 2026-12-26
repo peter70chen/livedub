@@ -89,7 +89,9 @@ class Gateway:
         sock.unlink(missing_ok=True)
         for app, site in ((self.app(), lambda r: web.TCPSite(r, "127.0.0.1", self.port)),
                           (self.admin_app(), lambda r: web.UnixSite(r, str(sock)))):
-            runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)     # addresses hold video ids
+            # No access log: addresses hold video ids. A paused player takes no more of its video, and aiohttp waits for
+            # it twice this long; the relay gives us 3 seconds for everything.
+            runner = web.AppRunner(app, access_log=None, shutdown_timeout=0.3)
             await runner.setup()
             self.runners.append(runner)
             await self._listen(lambda: site(runner))
@@ -113,8 +115,7 @@ class Gateway:
         for id in list(self.jobs):
             self.remove(id)
         await asyncio.gather(*self._closing, return_exceptions=True)
-        for r in self.runners:
-            await r.cleanup()
+        await asyncio.gather(*(r.cleanup() for r in self.runners))
 
     async def _http(self, app):
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=30))
@@ -127,8 +128,11 @@ class Gateway:
         await self.http.close()
 
     async def _hang_up(self, app) -> None:
-        for r in list(self.remotes.values()):
-            await r.ws.close(code=1001, message=b"restarting")
+        closing = [asyncio.ensure_future(r.ws.close(code=1001, message=b"restarting")) for r in list(self.remotes.values())]
+        if closing:                              # one that has gone to sleep would not answer for ten seconds
+            _, late = await asyncio.wait(closing, timeout=0.5)
+            for t in late:
+                t.cancel()
 
     def app(self) -> web.Application:
         app = web.Application(client_max_size=MAX_BODY, middlewares=[self._guard])

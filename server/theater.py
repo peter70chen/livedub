@@ -15,6 +15,7 @@ import shutil
 import signal
 import time
 import wave
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -37,6 +38,15 @@ RETRY, RETRY_MOST = 1.0, 10.0        # seconds before the sound is asked for aga
 # answer without an account; with all of them listed, whatever each one gives is put together.
 CLIENTS = ("--extractor-args", "youtube:player_client=default,web_embedded,mweb")
 BREAKS, SHORT = 5, 2                 # that often at the same place; a video whose sound simply ends earlier
+REFRESH = (2, 4)                     # these attempts ask YouTube for new addresses first
+# Nothing may wait for ever. Each limit is shorter than the one around it: ffmpeg gives up on a silent connection, then
+# we give up on ffmpeg, then the watchdog gives up on the reader.
+SOCKET, SILENT = 8.0, 15.0           # seconds
+STALL, SLOW_STALL, WATCH = 45.0, 180.0, 1.0      # the reader without progress; while it waits for YouTube or the models
+NO_MEMORY = 90.0                     # the models have no room for that long: said instead of waited for
+PARK = 30.0                          # a decoder nobody has read from for that long is closed; it holds a connection
+CATCH_UP = 4.0                       # a viewer this little ahead of the reader is not worth a new decoder
+GRACE, REAP = 0.3, 2.0               # seconds a program has to end by itself, and to be gone once it is killed
 VOICE_RATE = 24000
 TUNING = Tuning(end_silence=0.32, soft_cap=6.0, hard_cap=10.0, soft_gap=0.2)     # there is time for whole sentences
 WATCHING, GUEST_IDLE, PREFETCH = 15.0, 180.0, 120.0
@@ -204,13 +214,10 @@ async def spawn(*args: str, **options):
         raise
 
 
-def kill(p) -> None:
+def kill(p, how: int = signal.SIGKILL) -> None:
     """With everything it has started: yt-dlp runs ffmpeg."""
-    if p.returncode is None:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):        # it has just ended
-            pass
+    with suppress(ProcessLookupError, PermissionError):      # it has just ended
+        os.killpg(p.pid, how)
 
 
 def kill_children() -> None:
@@ -219,12 +226,39 @@ def kill_children() -> None:
         kill(p)
 
 
+async def _gone(p, seconds: float) -> bool:
+    """Has it ended, and has the system been told that we know? Not Process.wait(): that also waits until the pipes
+    are closed, which never happens while a StreamReader is full and has stopped reading (a decoder that is far enough
+    ahead). `returncode` is set when the process has been reaped, whatever the pipes do."""
+    end = time.monotonic() + seconds
+    while p.returncode is None and time.monotonic() < end:
+        await asyncio.sleep(0.005)
+    return p.returncode is not None
+
+
+async def _end(p) -> None:
+    pipes = getattr(p, "_transport", None)       # Process offers no way to close a pipe that is read from
+    for fd in (0, 1, 2):
+        if pipes and (pipe := pipes.get_pipe_transport(fd)):
+            pipe.close()
+    if p.returncode is None:
+        kill(p, signal.SIGTERM)
+        await _gone(p, GRACE)
+        kill(p)                                  # also what the program has left behind in its group
+        if not await _gone(p, REAP):
+            return                               # stays in _children, for kill_children
+    _children.discard(p)
+
+
+_ending: set = set()
+
+
 async def finish(p) -> None:
-    kill(p)
-    try:
-        await p.wait()
-    finally:
-        _children.discard(p)
+    """Ends and reaps it in bounded time, also if whoever asked for it is cancelled meanwhile."""
+    task = asyncio.ensure_future(_end(p))
+    _ending.add(task)
+    task.add_done_callback(_ending.discard)
+    await asyncio.shield(task)
 
 
 async def run(*args: str, timeout: float, data: bytes | None = None) -> tuple[int, bytes, bytes]:
@@ -242,6 +276,14 @@ async def run(*args: str, timeout: float, data: bytes | None = None) -> tuple[in
 def google_video(url: str) -> bool:
     u = urlsplit(url)
     return u.scheme == "https" and (u.hostname or "").endswith(".googlevideo.com")
+
+
+def promised(url: str, name: str) -> float:
+    """A number YouTube writes into its addresses: `dur`, the length of this sound; `expire`, when the address ends."""
+    try:
+        return float(parse_qs(urlsplit(url).query).get(name, ["0"])[0])
+    except ValueError:
+        return 0.0
 
 
 def choose(info: dict, height: int) -> tuple[dict | None, dict | None]:
@@ -304,8 +346,19 @@ class YouTube:
     def playable(self) -> bool:
         return bool(self.file or self.direct)
 
+    def _address(self) -> str:
+        return (self.sound or self.direct or {}).get("url") or ""
+
+    @property
+    def sounding(self) -> float:
+        """How long the sound is for certain, which may be less than the picture; 0 if YouTube does not say."""
+        return promised(self._address(), "dur")
+
     async def open(self, start: float) -> "Decoder":
-        source = str(self.file) if self.file else (self.sound or self.direct or {}).get("url")
+        if not self.file and 0 < promised(self._address(), "expire") < time.time() + 60:
+            with suppress(TheaterError, OSError, ValueError):        # then the old address says what is wrong
+                await self.resolve()
+        source = str(self.file) if self.file else self._address()
         if not source:
             raise TheaterError("not_ready")
         return await Decoder.start(find_tool("ffmpeg", self.root), source, start)
@@ -320,7 +373,8 @@ class Decoder:
 
     @classmethod
     async def start(cls, ffmpeg: str, source: str, at: float) -> "Decoder":
-        network = ["-reconnect", "1", "-reconnect_delay_max", "3", "-rw_timeout", "15000000"] if source.startswith("https:") else []
+        network = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "3",
+                   "-rw_timeout", str(int(SOCKET * 1e6))] if source.startswith(("https:", "http:")) else []
         return cls(await spawn(
             ffmpeg, "-nostdin", "-loglevel", "error", *network, "-ss", f"{at:.3f}", "-i", source, "-vn", "-ac", "1",
             "-ar", str(RATE), "-f", "s16le", "pipe:1", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -329,13 +383,10 @@ class Decoder:
     async def read(self, seconds: float) -> np.ndarray:
         """Shorter than asked for only at the end, or where the connection broke: see `failed`."""
         try:
-            data = await asyncio.wait_for(self.process.stdout.readexactly(int(seconds * RATE) * 2), 30)
+            data = await asyncio.wait_for(self.process.stdout.readexactly(int(seconds * RATE) * 2), SILENT)
         except asyncio.IncompleteReadError as end:
             data = end.partial
-            try:
-                self.failed = await asyncio.wait_for(self.process.wait(), 5) != 0
-            except asyncio.TimeoutError:
-                self.failed = True
+            self.failed = not await _gone(self.process, 5) or self.process.returncode != 0
         except asyncio.TimeoutError:
             data, self.failed = b"", True
         return np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(np.float32) / 32768
@@ -355,9 +406,14 @@ class Tail:
 class Run:
     """Reading on from one position without a break."""
 
-    def __init__(self, begin: float, segmenter: Segmenter):
+    def __init__(self, begin: float, segmenter: Segmenter, decoder):
         self.begin = self.done = begin
-        self.segmenter, self.tail, self.context, self.decoder = segmenter, None, [], None
+        self.segmenter, self.tail, self.context, self.decoder = segmenter, None, [], decoder
+
+    def reaches(self, at: float) -> bool:
+        """Will reading on get to `at`? A sentence that is not over yet counts as read only when it is; a viewer who has
+        gone on into it has not jumped, and starting anew with every second of theirs would never finish it."""
+        return self.done - 0.02 <= at <= self.begin + self.segmenter.position / RATE + CATCH_UP
 
 
 @dataclass
@@ -382,6 +438,7 @@ class Job:
         now = self.clock()
         self.created = self.synced = self.played = now
         self.breaks, self.broke_at = 0, -1e9     # interruptions in a row at about the same moment
+        self._beat()
         self.language = None if self.source == "auto" else self.source
         self.heard: list[str] = []
         self.wake = asyncio.Event()
@@ -389,11 +446,11 @@ class Job:
 
     # -- life ---------------------------------------------------------------
     def start(self) -> None:
-        self.tasks.append(asyncio.create_task(self._guarded(self._main())))
+        self.tasks.append(asyncio.create_task(self._guarded(self._main)))
 
     async def _guarded(self, work) -> None:
         try:
-            await work
+            await work()
         except asyncio.CancelledError:
             raise
         except TheaterError as exc:
@@ -419,7 +476,7 @@ class Job:
         self.tasks.append(fetch)
         if not self.media.sound and not self.media.direct:       # nothing to begin with until the file is here
             await fetch
-        self.tasks.append(asyncio.create_task(self._guarded(self._speak())))
+        self.tasks.append(asyncio.create_task(self._guarded(self._speak)))
         await self._read()
 
     async def _fetch(self) -> None:
@@ -432,6 +489,7 @@ class Job:
 
     def fail(self, code: str) -> None:
         self.state, self.error = "error", code
+        self.worker.report("theater_failed", error=code, at=round(self.position))
 
     async def close(self) -> None:
         for t in self.tasks:
@@ -503,38 +561,80 @@ class Job:
             pass
 
     # -- captions -----------------------------------------------------------
+    def _beat(self, patience: float | None = None) -> None:
+        """The reader is alive, and will say so again within `patience` seconds."""
+        self.beat, self.patience = self.clock(), patience or STALL
+
     async def _read(self) -> None:
-        run = None
+        """The watchdog. Every wait of the reader has a limit of its own; should it stand still all the same, it is
+        ended with its ffmpeg, and another one goes on from the first moment that is missing."""
+        while True:
+            self._beat()
+            reader = asyncio.ensure_future(self._reading())
+            try:
+                while not reader.done() and self.clock() - self.beat < self.patience:
+                    await asyncio.wait({reader}, timeout=WATCH)
+                if reader.done():
+                    return await reader
+            finally:
+                if not reader.done():
+                    reader.cancel()
+                    await asyncio.wait({reader}, timeout=GRACE + REAP + 1)
+            at = self.timeline.gap(self.position)
+            again = self._broke(at) <= BREAKS
+            self.worker.report("theater_stalled", at=round(at), attempt=self.breaks)
+            if not again:
+                raise TheaterError("stalled")
+            await self._recover()
+
+    async def _reading(self) -> None:
+        run, idle = None, self.clock()
         try:
             while True:
                 at, end = self.timeline.gap(self.position), self.media.duration or float("inf")
                 if not self.open or at >= min(end - 0.05, self.position + AHEAD):
+                    if run and (not self.open or self.clock() - idle > PARK):
+                        old, run = run, None
+                        await old.decoder.close()
+                    self._beat()
                     await self._pause()
                     continue
-                if run is None or abs(run.done - at) > 0.02:     # the viewer jumped
-                    if run:
-                        await run.decoder.close()
-                    run = Run(at, Segmenter(self.worker.vad.stream(), TUNING))
-                    run.decoder = await self.media.open(at)
+                if run and not run.reaches(at):              # the viewer jumped
+                    old, run = run, None
+                    await old.decoder.close()
+                if run is None:
+                    self._beat(SLOW_STALL)                   # may have to ask YouTube
+                    run = Run(at, Segmenter(self.worker.vad.stream(), TUNING), await self.media.open(at))
+                    self._beat()
                 try:
                     ended = await self._advance(run)
+                    self._beat()
                 except Interrupted:
-                    self.worker.count("theater_interrupted")
-                    await run.decoder.close()
-                    run = None
+                    old, run = run, None
+                    await old.decoder.close()
+                    self.worker.report("theater_interrupted", at=round(self.broke_at), attempt=self.breaks)
                     await self._recover()
                     continue
                 if ended:
-                    await run.decoder.close()
-                    run = None
+                    old, run = run, None
+                    await old.decoder.close()
+                idle = self.clock()
         finally:
-            if run and run.decoder:
+            if run:
                 await run.decoder.close()
+
+    def _broke(self, at: float) -> int:
+        """How many times in a row without getting on. Reading begins again at the last sentence that was not over, so the
+        next failure may be a little before this one."""
+        same = -LONGEST - 1 < at - self.broke_at < 1
+        self.breaks, self.broke_at = (self.breaks + 1, max(at, self.broke_at)) if same else (1, at)
+        return self.breaks
 
     async def _recover(self) -> None:
         """Then reading goes on from the first moment that is missing."""
+        self._beat(SLOW_STALL)
         await asyncio.sleep(min(RETRY * 2 ** (self.breaks - 1), RETRY_MOST))
-        if self.breaks == 3 and not self.media.file:         # YouTube's addresses expire
+        if self.breaks in REFRESH and not self.media.file:   # YouTube's addresses expire
             try:
                 await self.media.resolve()
             except (TheaterError, OSError, ValueError):
@@ -542,14 +642,14 @@ class Job:
 
     def _cut_off(self, run: Run, at: float, limit: float) -> bool:
         """The sound stopped at `at`. Was that too early? ffmpeg may report success when a connection breaks,
-        so the length of the video counts as well."""
-        end, failed = min(self.media.duration or float("inf"), limit), run.decoder.failed
+        so the length counts as well: that of the sound if YouTube has said it, otherwise that of the video."""
+        sounding = getattr(self.media, "sounding", 0.0)
+        end = min(sounding or self.media.duration or float("inf"), limit)
+        failed = run.decoder.failed or bool(sounding and at < end - 3)
         early = at < end - 3 and (failed or end != float("inf"))
         if at >= limit or not (failed or early):
             return False
-        self.breaks = self.breaks + 1 if abs(at - self.broke_at) < 1 else 1
-        self.broke_at = at
-        if self.breaks <= (BREAKS if failed and early else SHORT):
+        if self._broke(at) <= (BREAKS if failed and early else SHORT):
             return True
         if early and not self.timeline.covered:
             raise TheaterError("audio_unavailable")
@@ -594,9 +694,14 @@ class Job:
         return await self._compute(steps)
 
     async def _compute(self, steps):
+        since = self.clock()
         while True:                              # None: no memory for it right now
+            self._beat(SLOW_STALL)               # live captions come first, and the models may have to be loaded
             if (result := await self.worker.background(steps(), self.guest)) is not None:
+                self._beat()
                 return result
+            if self.clock() - since > NO_MEMORY:
+                raise TheaterError("server_busy")
             await asyncio.sleep(1)
 
     def _language(self, detected: str | None, seconds: float) -> str:

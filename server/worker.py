@@ -108,6 +108,11 @@ class Worker:
     def count(self, name: str, n: int = 1) -> None:
         self.counters[name] += n
 
+    def report(self, name: str, **fields) -> None:
+        """For what must not happen unnoticed: counted, and in the log. Never what is being watched."""
+        self.count(name)
+        log(name, **fields)
+
     def send_json(self, conn: int, message: dict) -> None:
         self._send(conn, wire.JSON, json.dumps(message, ensure_ascii=False).encode())
 
@@ -882,9 +887,12 @@ class Pipe:
         self.fd = fd
         self.q: queue.SimpleQueue = queue.SimpleQueue()
         self.size = 0
+        self.broken = False                      # the relay has gone; stdin ends as well, and that ends us
         threading.Thread(target=self._run, daemon=True).start()
 
     def send(self, conn: int, kind: int, body: bytes) -> None:
+        if self.broken:
+            return
         data = wire.pack_pipe(conn, kind, body)
         self.size += len(data)
         if self.size > self.LIMIT:
@@ -895,8 +903,12 @@ class Pipe:
     def _run(self) -> None:
         while True:
             data = view = memoryview(self.q.get())
-            while view:
-                view = view[os.write(self.fd, view):]
+            try:
+                while view:
+                    view = view[os.write(self.fd, view):]
+            except OSError as exc:
+                self.broken = True
+                return log("relay_pipe_closed", error=type(exc).__name__)
             self.size -= len(data)
 
 
