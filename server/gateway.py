@@ -75,7 +75,7 @@ class Gateway:
         self.remotes: dict[int, Remote] = {}
         self.jobs: dict[str, Job] = {}
         self.cast: dict[str, str] = {}           # device -> the video it was sent last
-        self.push = Push(self.root / "run", self.public_url)
+        self.push = Push(self.root / "run")
         self._sending: set[asyncio.Task] = set()
         self._next = BASE
         self._closing: set[asyncio.Task] = set()

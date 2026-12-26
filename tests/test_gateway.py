@@ -310,6 +310,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(decrypt(sent[1][2], keys)), {"url": f"/theater?url=https%3A%2F%2Fyoutu.be%2F{ID}&job={job}"})
         self.assertEqual((sent[1][1]["Content-Encoding"], sent[1][1]["TTL"]), ("aes128gcm", "600"))
         self.assertTrue(sent[1][1]["Authorization"].startswith("vapid t="))
+        claims = sent[1][1]["Authorization"].split("t=")[1].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(claims + "=="))
+        self.assertEqual((claims["aud"], claims["sub"]), ("https://web.push.apple.com", "mailto:livedub@example.com"))
         saved = json.loads((self.g.root / "run/push.json").read_text())
         self.assertEqual(sorted(s["endpoint"] for subs in saved.values() for s in subs), sorted([sub["endpoint"], other["endpoint"]]))
 

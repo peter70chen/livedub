@@ -14,6 +14,7 @@ from .install import write_private
 SERVICES = ("fcm.googleapis.com", "updates.push.services.mozilla.com")
 SERVICE_SUFFIXES = (".push.apple.com", ".notify.windows.com")
 PER_DEVICE, KEEP = 3, 600            # seconds a push service holds a message for a phone that is away
+CONTACT = "mailto:livedub@example.com"       # sent with every push: it must not say whose server this is
 
 
 def _bytes(text: object) -> bytes:
@@ -40,9 +41,8 @@ def subscription(body: dict) -> dict:
 class Push:
     """Used from the event loop only. Without the pywebpush package everything else still works."""
 
-    def __init__(self, run: Path, subject: str):
+    def __init__(self, run: Path):
         self.keys, self.path = run / "vapid.json", run / "push.json"
-        self.subject = subject if subject.startswith("https://") else "mailto:admin@example.com"
         self.devices: dict[str, list[dict]] = json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def _vapid(self):
@@ -89,7 +89,7 @@ class Push:
         answers = []
         for sub in subs:
             u = urlsplit(sub["endpoint"])
-            headers = {**vapid.sign({"aud": f"{u.scheme}://{u.hostname}", "sub": self.subject}), "TTL": str(KEEP),
+            headers = {**vapid.sign({"aud": f"{u.scheme}://{u.hostname}", "sub": CONTACT}), "TTL": str(KEEP),
                        "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream"}
             body = WebPusher(sub).encode(json.dumps(data).encode())["body"]
             try:
