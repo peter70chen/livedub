@@ -385,3 +385,11 @@ test("a report holds states and numbers only, and there are never many", async (
   assert.ok(p.told.length <= 20, String(p.told.length));
   assert.ok(!/secret|秘密|youtu|abcdefghijk/.test(JSON.stringify(p.told)));
 });
+
+test("sync reports the player's current speed", async () => {
+  const p = await playing();
+  assert.equal(p.syncs.at(-1).speed, 1);
+  p.video.playbackRate = 1.5;
+  await p.run(2);
+  assert.equal(p.syncs.at(-1).speed, 1.5);
+});

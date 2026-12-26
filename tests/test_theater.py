@@ -319,6 +319,40 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await asyncio.wait_for(voice, 2), "spoken")       # and the sentence is not lost
             self.assertEqual(order.index("caption") < 60, urgent)
 
+    async def test_sustained_pressure_changes_only_future_speech_and_recovers_slowly(self):
+        now = 0
+        w = self.b.worker
+        j = Job(w, FakeMedia(talk(30)), "j", "owner", "i", False, clock=lambda: now)
+        self.jobs.append(j)
+        old = j.timeline.add(0, 2, "old", "舊")
+        j.timeline.voiced(old, 1)
+        pending = j.timeline.add(10, 13, "next", "新")
+        j.timeline.cover(0, 30)
+        for _ in range(3):
+            w.theater_rtf("taiwan_f", 0.55)
+        for now in range(8):
+            j.sync(0, True)
+        self.assertFalse(j.light)
+        for now in range(8, 13):
+            j.sync(0, True, 2)
+        self.assertFalse(j.light)
+        now = 13
+        j.sync(0, True, 2)
+        self.assertEqual(j.status()["voice_note"], "catching_up")
+        self.assertEqual(j.voice, "taiwan_f")
+        j.tasks.append(asyncio.create_task(j._speak()))
+        await self.b.until(lambda: pending.seconds)
+        self.assertEqual(self.b.engine.voice, "meijia")
+        self.assertEqual(old.seconds, 1)
+        self.assertEqual(len(w.scheduler.rtf["meijia"]), 1)
+        self.assertEqual(w.stats()["latency"]["theater_rtf_meijia"]["n"], 1)
+        for now in range(14, 29):
+            j.sync(0, True, 2)
+        self.assertTrue(j.light)
+        now = 29
+        j.sync(0, True, 2)
+        self.assertEqual(j.synthesis_voice, "taiwan_f")
+
     async def test_no_voice_is_made_for_what_is_over(self):
         j = Job(self.b.worker, FakeMedia(talk(1)), "j", "owner", "i", False, voice="kokoro")
         add = lambda a, b: j.timeline.add(a, b, "x", "字")                       # noqa: E731

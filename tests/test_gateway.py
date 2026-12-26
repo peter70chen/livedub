@@ -248,6 +248,15 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(kind, job if kind == "partial" else job.priority) for kind, _, job in picked],
                          [("partial", "guess 0"), ("background", 0), ("partial", "guess 1"), ("background", 1)])
 
+    async def test_sync_validates_speed_and_defaults_to_normal(self):
+        await self.sign_in(self.http, tier="owner")
+        job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]
+        path = f"/api/v1/theater/jobs/{job}/sync"
+        for invalid in (True, 0, 3, "fast"):
+            self.assertEqual((await self.http.post(path, json={"speed": invalid})).status, 400)
+        self.assertEqual((await (await self.http.post(path, json={"speed": 1.5})).json())["speed"], 1.5)
+        self.assertEqual((await (await self.http.post(path, json={})).json())["speed"], 1)
+
     async def test_health_counts_open_videos(self):
         await self.sign_in(self.http, tier="owner")
         job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]

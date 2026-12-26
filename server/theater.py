@@ -468,6 +468,10 @@ class Job:
         self.breaks, self.broke_at = 0, -1e9     # interruptions in a row at about the same moment
         self._beat()
         self.language = None if self.source == "auto" else self.source
+        self.speed = 1.0
+        self.light = False
+        self.switch_since = None
+        self.light_failed = False
         self.dormant = False
         self.saved = now
         self.track = []
@@ -592,9 +596,12 @@ class Job:
         else:
             shutil.rmtree(self.media.folder, ignore_errors=True)
 
-    def sync(self, position: float, playing: bool) -> None:
+    def sync(self, position: float, playing: bool, speed: float = 1.0) -> None:
         """The page reports once a second, and at once after a jump."""
-        self.synced = self.clock()
+        now = self.clock()
+        if now - self.synced > 3 or abs(position - self.position) > 7 or speed != self.speed:
+            self.switch_since = None
+        self.synced, self.speed = now, speed
         if self.dormant:
             self.created = self.synced
             self.start()
@@ -605,6 +612,7 @@ class Job:
         if playing:
             self.played = self.synced
         self.position, self.playing = min(max(0.0, position), self.media.duration or position), playing
+        self._adapt_voice()
         self.wake.set()
 
     @property
@@ -641,6 +649,33 @@ class Job:
         return self.voice_note != "" or first is None or first.caption_only or first.seconds > 0 or first.tries > 2 or first.start > self.position + READY
 
     @property
+    def synthesis_voice(self) -> str:
+        return "meijia" if self.light else self.voice
+
+    def _adapt_voice(self) -> None:
+        """Time pressure in wall seconds. A seek, pause or missed sync breaks the streak."""
+        if (not self.playing or self.voice not in ("taiwan_f", "taiwan_m", "qwen") or self.light_failed
+                or self.voice_note or self.worker.scheduler.live_voice() or self.worker.suspended["meijia"]):
+            self.switch_since = None
+            return
+        pending = next((c for c in self.timeline.cues if c.end > self.position and not c.seconds
+                        and not c.caption_only and c.tries < 3), None)
+        lead = (min(self.ready_until, pending.start) if pending else self.ready_until) - self.position
+        samples = self.worker.scheduler.recent_rtf(self.voice)[-5:]
+        slow = len(samples) >= 3 and sum(samples) / len(samples) * self.speed >= 0.8
+        # Leave headroom for captions. Require a real backlog, even at high playback speeds.
+        pressure = pending is not None and lead / self.speed < (9 if slow else 2)
+        recovered = lead >= 20 or (pending is None and self.ready_until >= (self.media.duration or float("inf")))
+        if not (recovered if self.light else pressure):
+            self.switch_since = None
+        elif self.switch_since is None:
+            self.switch_since = self.synced
+        elif self.synced - self.switch_since >= (15 if self.light else 5):
+            self.light = not self.light
+            self.switch_since = None
+            self.worker.report("theater_voice_switch", voice=self.synthesis_voice, speed=self.speed)
+
+    @property
     def voice_note(self) -> str:
         """Why there is no voice at the moment; empty if there is."""
         if self.voice == "off":
@@ -649,16 +684,18 @@ class Job:
             return "same_language"
         if self.guest and self.worker.owner_active():
             return "owner_active"
-        if self.worker.scheduler.live_voice() not in (None, self.voice):
+        if self.worker.scheduler.live_voice() not in (None, self.synthesis_voice):
             return "live_session"
-        return self.worker.suspended[self.voice] or ""
+        return self.worker.suspended[self.synthesis_voice] or ""
 
     def status(self, since: int = 0) -> dict:
         if self.state == "preparing" and self._enough():
             self.state = "ready"
         cues, rev = self.timeline.since(since)
         return {"id": self.id, "video_id": self.media.id, "state": self.state, "error": self.error, "title": self.media.title,
-                "duration": self.media.duration, "language": self.language, "voice": self.voice, "voice_note": self.voice_note,
+                "duration": self.media.duration, "language": self.language, "voice": self.voice,
+                "synthesis_voice": self.synthesis_voice, "speed": self.speed,
+                "voice_note": self.voice_note or ("catching_up" if self.light else ""),
                 "ready_until": round(self.ready_until, 2), "cues": cues, "rev": rev,
                 "video": [q for q, there in (("hd", self.media.file), ("sd", self.media.direct)) if there]}
 
@@ -919,9 +956,12 @@ class Job:
             del run.context[:-2]
 
     # -- voice --------------------------------------------------------------
-    def _in_time(self, c: Cue, making: float = MAKING) -> bool:
+    def _in_time(self, c: Cue, making: float | None = None) -> bool:
         """Would its voice still be heard, or be over before it is made?"""
-        spent = making * (c.end - c.start) if self.playing else 0
+        if making is None:
+            samples = self.worker.scheduler.recent_rtf(self.synthesis_voice)[-5:]
+            making = sum(samples) / len(samples) if samples else MAKING
+        spent = self.speed * making * (c.end - c.start) if self.playing else 0
         return self.position + spent < c.end - (REST if spent else 0)
 
     def _next_silent(self) -> Cue | None:
@@ -940,24 +980,39 @@ class Job:
                 await self._pause(0.3)
                 continue
 
+            voice = self.synthesis_voice
+            spent = 0.0
+
             def steps(cue=cue):
+                # Exclude model loading, queue time and other work between chunks.
+                nonlocal spent
                 parts = []
+                start = self.worker.clock()
                 for sound in self.worker.engine.speak(cue.zh):
+                    spent += self.worker.clock() - start
                     if not self._in_time(cue, 0):          # the viewer has passed it, or jumped: the next one needs the time
                         return None
                     parts.append(sound)
                     yield
+                    start = self.worker.clock()
+                spent += self.worker.clock() - start
                 return b"".join(parts)
             try:
-                pcm = await self.worker.background(steps(), self.guest, self.voice, within=cue.start - self.position)
+                pcm = await self.worker.background(steps(), self.guest, voice, within=(cue.start - self.position) / self.speed)
             except Exception:                    # noqa: BLE001 - this sentence stays a caption
                 self.worker.count("theater_voice_errors")
                 pcm = b""
             if pcm is None:                      # a live voice was using the model, or it is not needed any more
                 await asyncio.sleep(0.5 if self._in_time(cue, 0) else 0)
             elif pcm and self._store(cue, pcm):
-                self.timeline.voiced(cue, len(pcm) / 2 / VOICE_RATE)
+                seconds = len(pcm) / 2 / VOICE_RATE
+                if seconds > 0.5:
+                    self.worker.theater_rtf(voice, spent / seconds)
+                self.timeline.voiced(cue, seconds)
                 self.checkpoint()
+            elif voice != self.voice and not pcm:
+                self.light_failed, self.light = True, False
+                self.worker.count("theater_fallback_failed")
             else:
                 cue.tries += 1
 

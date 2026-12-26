@@ -17,6 +17,7 @@ const MESSAGES = {
   quota: "今天的使用時間已用完，明天會自動恢復", guest_capacity: "翻譯主機目前滿載，請稍後再試",
 };
 const NOTES = {
+  catching_up: "配音追趕中，暫時使用美佳",
   owner_active: "屋主使用中，暫時只有字幕", live_session: "即時側錄正在使用口譯，暫時只有字幕", same_language: "中文影片，只顯示字幕",
   memory: "伺服器記憶體吃緊，暫時只有字幕", paging: "伺服器記憶體吃緊，暫時只有字幕", qwen_busy: "伺服器正在執行其他 AI 工作，暫時只有字幕",
   second_vm: "伺服器記憶體不足，只提供字幕",
@@ -429,7 +430,7 @@ async function sync(force = false) {
   const mine = job;
   try {
     const playing = begun && moving();
-    const reply = await api(`theater/jobs/${mine}/sync`, { position: where(), playing, since: rev }, "POST", turn.signal);
+    const reply = await api(`theater/jobs/${mine}/sync`, { position: where(), playing, speed: speed(), since: rev }, "POST", turn.signal);
     if (mine !== job || !reporter.valid(turn)) return;
     info = reply;
     rev = info.rev;

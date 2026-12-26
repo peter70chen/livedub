@@ -442,8 +442,11 @@ class Gateway:
         position = float(body.get("position") or 0)
         if not 0 <= position < 1e6:
             raise ValueError("bad position")
+        speed = body.get("speed", 1)
+        if isinstance(speed, bool) or speed not in SPEEDS:
+            raise ValueError("bad speed")
         was = job.watched
-        job.sync(position, bool(body.get("playing")))
+        job.sync(position, bool(body.get("playing")), speed)
         if not job.guest and job.watched and not was:
             self.worker.preempt_guests()
         return web.json_response(job.status(int(body.get("since") or 0)))

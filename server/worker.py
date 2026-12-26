@@ -794,7 +794,7 @@ class Worker:
             if lane.active is job:
                 lane.active = None
         if lane.voice and job.samples > 12000 and not failed:
-            self.scheduler.rtf[lane.voice].append((self.clock(), job.spent / (job.samples / 24000)))
+            self.scheduler.record_rtf(lane.voice, job.spent / (job.samples / 24000))
         self._post(self._speech, lane.key, job, b"", True, failed)
 
     # -- housekeeping, every 100 ms / 1 s ----------------------------------
@@ -869,6 +869,10 @@ class Worker:
         if not self.active and self._aloud is None and self.clock() - self.used > UNLOAD_ALL_AFTER:
             self.loaded = False
             self.engine.unload()
+
+    def theater_rtf(self, voice: str, value: float) -> None:
+        self.scheduler.record_rtf(voice, value)
+        self.lat.setdefault("theater_rtf_" + voice, deque(maxlen=50)).append(value)
 
     def _metrics(self) -> dict:
         """Safe even when the gateway or the inference thread has failed."""

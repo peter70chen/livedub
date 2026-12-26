@@ -81,9 +81,17 @@ class Scheduler:
         self.frozen = False                  # overloaded: no new voice
 
     # -- load ---------------------------------------------------------------
-    def engine_rtf(self, engine: str) -> float:
+    def record_rtf(self, engine: str, value: float) -> None:
+        with self.cond:
+            self.rtf[engine].append((self.clock(), value))
+
+    def recent_rtf(self, engine: str) -> list[float]:
         now = self.clock()
-        v = [x for t, x in self.rtf[engine] if now - t < RTF_AGE]
+        with self.cond:
+            return [x for t, x in self.rtf[engine] if now - t < RTF_AGE]
+
+    def engine_rtf(self, engine: str) -> float:
+        v = self.recent_rtf(engine)
         return p95(v) if len(v) >= ENOUGH else PRIOR_RTF[engine]
 
     def _quiet(self, lane: Lane) -> bool:
