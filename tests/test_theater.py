@@ -257,6 +257,25 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(w.scheduler.background)
 
 
+class YouTubeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_clients_that_need_no_account_are_asked_too(self):
+        calls = []
+
+        async def run(*args, **_):
+            calls.append(args)
+            return 0, b'{"title": "t", "duration": 5, "formats": []}', b""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(theater, "run", run), \
+                mock.patch.object(theater, "missing_tools", lambda _: []), mock.patch.object(theater, "find_tool", lambda n, _: n):
+            media = theater.YouTube(ID, Path(folder), Path(folder))
+            await media.resolve()
+            await media.fetch()                  # may have to ask YouTube again, when an address has expired
+        for args in calls:
+            clients = args[args.index("--extractor-args") + 1].split("=")[1].split(",")
+            self.assertTrue({"default", "web_embedded", "mweb"} <= set(clients), clients)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][-2:], ("--", f"https://www.youtube.com/watch?v={ID}"))     # options stay before "--"
+
+
 def alive(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"

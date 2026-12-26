@@ -33,6 +33,9 @@ LONGEST = 14.0                       # an unfinished sentence is not held any lo
 MAX_RATE = 1.22                      # a translation longer than its original is spoken this much faster at most
 CONTEXT = 3
 RETRY, RETRY_MOST = 1.0, 10.0        # seconds before the sound is asked for again after the connection broke
+# YouTube refuses yt-dlp's usual clients from some addresses ("Sign in to confirm you're not a bot"). These two still
+# answer without an account; with all of them listed, whatever each one gives is put together.
+CLIENTS = ("--extractor-args", "youtube:player_client=default,web_embedded,mweb")
 BREAKS, SHORT = 5, 2                 # that often at the same place; a video whose sound simply ends earlier
 VOICE_RATE = 24000
 TUNING = Tuning(end_silence=0.32, soft_cap=6.0, hard_cap=10.0, soft_gap=0.2)     # there is time for whole sentences
@@ -268,7 +271,7 @@ class YouTube:
         if gone := missing_tools(self.root):
             raise TheaterError("missing_" + gone[0].replace("-", "_"))
         try:
-            code, out, err = await run(find_tool("yt-dlp", self.root), "-J", "--no-playlist", "--no-warnings", "--",
+            code, out, err = await run(find_tool("yt-dlp", self.root), "-J", "--no-playlist", "--no-warnings", *CLIENTS, "--",
                                        f"https://www.youtube.com/watch?v={self.id}", timeout=60)
         except asyncio.TimeoutError:
             raise TheaterError("youtube_timeout") from None
@@ -290,7 +293,7 @@ class YouTube:
         """The sharp version, as one file that can be played from anywhere."""
         out = self.folder / "video.mp4"
         code, _, _ = await run(
-            find_tool("yt-dlp", self.root), "--load-info-json", str(self.folder / "info.json"), "--no-warnings", "--no-playlist",
+            find_tool("yt-dlp", self.root), "--load-info-json", str(self.folder / "info.json"), "--no-warnings", "--no-playlist", *CLIENTS,
             "-f", f"bv*[vcodec^=avc1][height<={self.height}]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4",
             "--ffmpeg-location", find_tool("ffmpeg", self.root), "--ppa", "Merger+ffmpeg_o:-movflags +faststart",
             "--max-filesize", "4G", "-o", str(out), timeout=3600)
