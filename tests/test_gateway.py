@@ -359,6 +359,19 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200)
         self.assertEqual([s["endpoint"] for subs in self.g.push.devices.values() for s in subs], [other["endpoint"]])
 
+    async def test_push_failures_are_private_and_only_expired_subscriptions_are_pruned(self):
+        with mock.patch("server.worker.log") as log:
+            for result in (201, 404, 410, 429, TimeoutError("private")):
+                sub = browser()[0]
+                self.g.push.subscribe("device", sub)
+                with mock.patch.object(Push, "_post", side_effect=[result]):
+                    await self.g._notify("device", "private")
+                self.assertEqual(bool(Push(self.g.root / "run").devices), result not in (404, 410))
+        self.assertEqual(self.g.health()["push"], {"sent": 1, "failed": 4})
+        self.assertEqual(self.b.worker.stats()["counters"]["push_failed"], 4)
+        self.assertEqual(log.call_args_list, [mock.call("push_failed", status=s, expired=s in (404, 410))
+                                             for s in (404, 410, 429, 0)])
+
     async def test_a_shared_video_uses_what_the_device_last_chose(self):
         await self.sign_in(self.http, tier="owner")
         await self.http.post("/api/v1/push/subscribe", json={**browser()[0], "source": "ja", "voice": "off"})

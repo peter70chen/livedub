@@ -320,9 +320,12 @@ class Gateway:
     async def _notify(self, device: str, url: str) -> None:
         try:
             for status in await self.push.send(self.http, device, {"url": url}):
-                self.worker.count("push_sent" if 200 <= status < 300 else "push_failed")
+                if 200 <= status < 300:
+                    self.worker.count("push_sent")
+                else:
+                    self.worker.report("push_failed", status=status, expired=status in (404, 410))
         except Exception:                        # noqa: BLE001 - the video is being prepared all the same
-            self.worker.count("push_failed")
+            self.worker.report("push_failed", status=0, reason="setup")
 
     # -- pages ----------------------------------------------------------------
     async def _home(self, request: web.Request) -> web.Response:
@@ -602,7 +605,8 @@ class Gateway:
 
     def health(self) -> dict:
         return {"remote": len(self.remotes), "jobs": len(self.jobs), "active": sum(j.open for j in self.jobs.values()),
-                "missing": missing_tools(self.root)}
+                "missing": missing_tools(self.root),
+                "push": {k: self.worker.counters["push_" + k] for k in ("sent", "failed")}}
 
     # -- the owner, over the Unix socket ----------------------------------------
     async def admin_list(self, request: web.Request) -> web.Response:

@@ -93,15 +93,16 @@ class Push:
         vapid = self._vapid()[0]
         answers = []
         for sub in subs:
-            u = urlsplit(sub["endpoint"])
-            headers = {**vapid.sign({"aud": f"{u.scheme}://{u.hostname}", "sub": CONTACT}), "TTL": str(KEEP),
-                       "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream"}
-            body = WebPusher(sub).encode(json.dumps(data).encode())["body"]
             try:
+                u = urlsplit(sub["endpoint"])
+                headers = {**vapid.sign({"aud": f"{u.scheme}://{u.hostname}", "sub": CONTACT}), "TTL": str(KEEP),
+                           "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream"}
+                body = WebPusher(sub).encode(json.dumps(data).encode())["body"]
                 status = await self._post(http, sub["endpoint"], headers, body)
             except Exception:                    # noqa: BLE001 - aiohttp's own errors; the video is prepared anyway
                 status = 0
-            if status in (404, 410):             # the browser has given it up
+            # A refresh can replace the subscription while the request is in flight.
+            if status in (404, 410) and any(s is sub for s in self.devices.get(device, [])):
                 self.unsubscribe(device, sub["endpoint"])
             answers.append(status)
         return answers
