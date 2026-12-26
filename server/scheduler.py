@@ -264,18 +264,19 @@ class Scheduler:
         if lane := next((l for l in sorted(self.lanes, key=lambda l: l.priority) if l.early), None):
             job, lane.early = lane.early, None
             return ("early", lane, job)
-        if lane := next((l for l in self.lanes if l.preparation), None):
+        if lane := next((l for l in sorted(self.lanes, key=lambda l: l.priority) if l.preparation), None):
             job, lane.preparation = lane.preparation, None
             return ("ahead", lane, job)
         if lane := self._rotate(self.voices, lambda l: (l.active or l.speech) and l.ahead < MAX_AHEAD):
             if lane.active is None:
                 lane.active = lane.speech.popleft()
             return ("speech", lane, lane.active)
-        if lane := self._rotate(self.lanes, lambda l: l.partial):
-            job, lane.partial = lane.partial, None
-            return ("partial", lane, job)
-        if self.background:
-            job = min(self.background, key=lambda j: j.priority)     # the first of the most important ones
+        job = min(self.background, key=lambda j: j.priority, default=None)       # the first of the most important ones
+        # A guess at what a guest is about to have said comes after everything the owner is waiting for.
+        if lane := self._rotate(self.lanes, lambda l: l.partial and (job is None or l.priority <= job.priority)):
+            guess, lane.partial = lane.partial, None
+            return ("partial", lane, guess)
+        if job:
             self.background.remove(job)
             return ("background", None, job)
         return None

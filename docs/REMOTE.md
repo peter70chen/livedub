@@ -20,6 +20,8 @@ $ROOT/ytt gateway check                         # missing 應該是空的
 | `ytt tunnel funnel` | 網際網路 | 給朋友用，不需要網域。頻寬有限制，延遲較高 |
 | `ytt tunnel off` | 關閉 | |
 
+一次只會開一種：切換或關閉時，會先關掉這個指令之前開啟的通道，包括 Funnel。
+Tailscale 使用 8443 埠，已被其他服務占用時改用 10000。其他服務的設定不會變更。
 對外的兩種會先說明並要求確認。通道只指向這一個埠，沒有路由到家中網路的其他裝置。
 設定完成後重新建置用戶端（`build_apps.sh $ROOT client`），邀請碼就不必再附上網址。
 

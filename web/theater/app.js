@@ -11,7 +11,7 @@ const MESSAGES = {
   missing_yt_dlp: "伺服器還沒有安裝 yt-dlp。請在伺服器執行 brew install yt-dlp", missing_ffmpeg: "伺服器還沒有安裝 ffmpeg。請在伺服器執行 brew install ffmpeg",
   youtube_signin: "YouTube 要求登入驗證，伺服器目前抓不到這部影片", youtube_unavailable: "這部影片無法觀看或是私人影片",
   youtube_failed: "無法解析這部影片。伺服器的 yt-dlp 可能需要更新", youtube_timeout: "YouTube 沒有回應，請再試一次",
-  video_unavailable: "無法取得影片畫面", audio_unavailable: "無法讀取影片的聲音",
+  video_unavailable: "無法取得影片畫面", audio_unavailable: "無法讀取影片的聲音", audio_interrupted: "影片連線一直中斷，請稍後再試",
   quota: "今天的使用時間已用完，明天會自動恢復", guest_capacity: "翻譯主機目前滿載，請稍後再試",
 };
 const NOTES = {
@@ -85,9 +85,10 @@ const soundKey = c => `${c.id}@${speed()}`;
 function load(c) {
   const key = soundKey(c);
   if (sounds.has(key)) return;
+  const mine = job;                    // cue numbers begin again with every video
   const url = `/api/v1/theater/jobs/${job}/audio/${c.id}.wav?speed=${speed()}`;
   sounds.set(key, fetch(url).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b))
-    .then(b => sounds.set(key, b), () => setTimeout(() => sounds.delete(key), 2000)));
+    .then(b => { if (mine === job) sounds.set(key, b); }, () => setTimeout(() => { if (mine === job) sounds.delete(key); }, 2000)));
 }
 
 const done = new Set();                // cues spoken since the last jump
@@ -126,6 +127,7 @@ function jumped() {
 }
 for (const e of ["pause", "waiting", "emptied"]) video.addEventListener(e, () => { hush(); done.clear(); });
 video.addEventListener("seeking", jumped);
+video.addEventListener("play", () => ctx?.resume());       // also from the lock screen, headphones or a transcript line
 video.addEventListener("ratechange", () => { hush(); done.clear(); });
 
 // -- captions --------------------------------------------------------------------------------------------------------
@@ -208,7 +210,7 @@ let quality = "", busy = false;
 function setVideo() {
   // The sharp file replaces the first one only while nothing is playing: a new address interrupts the picture.
   const best = info.video[0];
-  if (!best || best === quality || (quality && begun && !video.paused)) return;
+  if (!best || best === quality || (quality && begun && (!video.paused || held > 0))) return;
   const t = video.currentTime;
   quality = best;
   video.src = `/api/v1/theater/jobs/${job}/video?q=${best}`;

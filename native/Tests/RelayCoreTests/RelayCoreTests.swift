@@ -129,3 +129,13 @@ final class GuardNoteTests: XCTestCase {
         XCTAssertNil(try note("{}"))
     }
 }
+
+final class AwakeTests: XCTestCase {
+    func testTheaterAloneKeepsTheMacAwake() throws {
+        func count(_ json: String) throws -> Int { viewers(try JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]) }
+        XCTAssertEqual(try count(#"{"active": 0, "gateway": {"active": 1, "jobs": 3}}"#), 1)
+        XCTAssertEqual(try count(#"{"active": 2, "gateway": "off"}"#), 2)
+        XCTAssertEqual(try count(#"{"active": 0, "gateway": {"active": 0, "jobs": 3}}"#), 0)     // nobody has them open
+        XCTAssertEqual(try count("{}"), 0)
+    }
+}

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server.invites import DAY, OWNER, InviteStore, Refused, normalize
+from server.invites import DAY, GUEST, OWNER, InviteStore, Refused, normalize
 
 
 class InviteTests(unittest.TestCase):
@@ -108,6 +108,22 @@ class InviteTests(unittest.TestCase):
         self.assertIs(self.s.authenticate(token), i)
         self.s.keep_parents(set())
         self.assertIsNone(self.s.authenticate(token))
+
+    def test_browser_of_a_remote_owner_survives_a_restart(self):
+        for tier in (OWNER, GUEST):
+            i, code = self.s.create(tier=tier)
+            _, device = self.s.exchange(code, "Mac", "1.1.1.1")
+            count = len(self.s.invites)
+            same, web = self.s.redeem(self.s.ticket(tier, i.id, "Mac"), "1.1.1.1")
+            self.assertEqual((same.id, len(self.s.invites)), (i.id, count))        # no second record
+            self.s = self.open()
+            self.s.keep_parents({"mac-1"})       # the relay only knows the Macs paired at home
+            self.assertEqual({self.s.authenticate(t).id for t in (web, device)}, {i.id})
+            late = self.s.ticket(tier, i.id, "Mac")
+            self.s.revoke(i.id)
+            self.assertIsNone(self.s.authenticate(web))
+            with self.assertRaises(Refused):
+                self.s.redeem(late, "1.1.1.1")
 
     def test_shortcut_key_can_only_cast(self):
         i, code = self.s.create()

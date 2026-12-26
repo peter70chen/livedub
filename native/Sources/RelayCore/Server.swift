@@ -2,6 +2,11 @@ import Foundation
 import Network
 import Wire
 
+/// Live sessions and theater videos that somebody has open. The Mac stays awake for either.
+func viewers(_ stats: [String: Any]) -> Int {
+    (stats["active"] as? Int ?? 0) + ((stats["gateway"] as? [String: Any])?["active"] as? Int ?? 0)
+}
+
 /// TLS WebSocket front door. Everything here runs on `queue`.
 public final class Server {
     static let authTimeout = 60.0, maxConnections = 16, maxPending = 1 << 20
@@ -246,7 +251,7 @@ public final class Server {
         if m.connection == 0 {
             stats = jsonObject(m.body) ?? [:]
             statsAt = Date()
-            let active = stats["active"] as? Int ?? 0
+            let active = viewers(stats)
             if active > 0, awake == nil {                  // only while someone is watching
                 awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "翻譯進行中")
             } else if active == 0, let a = awake {

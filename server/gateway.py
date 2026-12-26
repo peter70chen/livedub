@@ -4,6 +4,7 @@ is trusted because of its address, and what only the owner may do is on a Unix s
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import secrets
 import shutil
@@ -85,13 +86,30 @@ class Gateway:
         sock.unlink(missing_ok=True)
         for app, site in ((self.app(), lambda r: web.TCPSite(r, "127.0.0.1", self.port)),
                           (self.admin_app(), lambda r: web.UnixSite(r, str(sock)))):
-            runner = web.AppRunner(app, access_log=None)     # addresses hold video ids
+            runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)     # addresses hold video ids
             await runner.setup()
             self.runners.append(runner)
-            await site(runner).start()
+            await self._listen(lambda: site(runner))
         sock.chmod(0o600)                        # and run/ itself is 0700
 
+    @staticmethod
+    async def _listen(site) -> None:
+        """After a restart the worker before us may need a moment to let go of the port."""
+        for left in range(9, -1, -1):
+            try:
+                return await site().start()
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or not left:
+                    raise
+                await asyncio.sleep(0.5)
+
     async def stop(self) -> None:
+        for r in self.runners:                   # the port first: the next worker wants it
+            for s in list(r.sites):
+                await s.stop()
+        for id in list(self.jobs):
+            self.remove(id)
+        await asyncio.gather(*self._closing, return_exceptions=True)
         for r in self.runners:
             await r.cleanup()
 
@@ -231,6 +249,12 @@ class Gateway:
         return OWNER if i.tier == OWNER else i.id            # the owner's devices share their videos
 
     def _submit(self, i: Invite, body: dict) -> Job:
+        job = self._job_for(i, body)
+        if i.tier == OWNER:                      # from now on, not only once it plays: reading ahead needs the models
+            self.worker.preempt_guests()
+        return job
+
+    def _job_for(self, i: Invite, body: dict) -> Job:
         id = video_id(str(body.get("url") or ""))
         if id is None:
             raise Refused("not_youtube")
@@ -404,9 +428,10 @@ class Gateway:
         return i is None or self.store.left(i) == 0.0
 
     def watching(self, guest: bool, but: object = None) -> int:
-        """The owner counts while playing, a guest as long as the place is taken."""
-        return len({j.invite for j in self.jobs.values()
-                    if j.guest == guest and j.invite != but and (j.open if guest else j.watched)})
+        """The owner counts while a video is being prepared or played, a guest as long as the place is taken."""
+        def counts(j: Job) -> bool:
+            return j.open if guest else j.watched or (j.open and j.state in ("resolving", "preparing"))
+        return len({j.invite for j in self.jobs.values() if j.guest == guest and j.invite != but and counts(j)})
 
     def link(self, info: dict, url: str) -> dict:
         """An address that opens the theater signed in, for a device that is connected already."""
@@ -426,7 +451,8 @@ class Gateway:
                 self.remove(j.id)
 
     def health(self) -> dict:
-        return {"remote": len(self.remotes), "jobs": len(self.jobs), "missing": missing_tools(self.root)}
+        return {"remote": len(self.remotes), "jobs": len(self.jobs), "active": sum(j.open for j in self.jobs.values()),
+                "missing": missing_tools(self.root)}
 
     # -- the owner, over the Unix socket ----------------------------------------
     async def admin_list(self, request: web.Request) -> web.Response:

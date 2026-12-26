@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -26,17 +27,27 @@ from .scheduler import (DROP_AFTER, MAX_LOAD, MAX_SESSIONS, MAX_WAITING_CAPTIONS
                         Scheduler)
 from .session import CaptionJob, EarlyJob, PartialJob, ProtocolError, Session, SpeechJob
 from .taiwan import RejectedText
+from .theater import kill_children
 from .vad import RATE, Silero, Tuning
 
 HEAVY = ("taiwan_f", "taiwan_m", "qwen")         # 3 GiB on the GPU; suspended earlier and longer than the light ones
 LIGHT = ("meijia", "kokoro")
 SHOW_EVERY = 4               # characters between two updates of a caption that is being translated
 UNLOAD_VOICE_AFTER, UNLOAD_ALL_AFTER = 300.0, 900.0
+STOP_WITHIN = 3.0
 MAX_GUEST_CONCURRENT_STREAMS = 1                 # service.json: max_guest_streams
 
 
 def log(code: str, **fields) -> None:
     print(json.dumps({"t": round(time.time(), 3), "event": code, **fields}), file=sys.stderr, flush=True)
+
+
+def die(code: int) -> None:
+    """At once; the relay starts a new worker."""
+    try:
+        kill_children()
+    finally:
+        os._exit(code)
 
 
 def common_prefix(a: str, b: str, spaced: bool) -> str:
@@ -514,8 +525,21 @@ class Worker:
         def done(result, error=None):
             if not future.done():
                 future.set_exception(error) if error else future.set_result(result)
-        self.scheduler.put_background(Background(steps, int(guest), voice, done))
-        return await future
+        job = Background(steps, int(guest), voice, done)
+        self.scheduler.put_background(job)
+        try:
+            return await future
+        except asyncio.CancelledError:           # its models may be at work right now, so their thread clears up
+            self.scheduler.put_control(lambda: self._call_off(job))
+            raise
+
+    def _call_off(self, job: Background) -> None:
+        if self._aloud is job:
+            self._aloud = None
+        with self.scheduler.cond:
+            if job in self.scheduler.background:
+                self.scheduler.background.remove(job)
+        job.steps.close()
 
     def _do_background(self, _lane, job: Background) -> None:
         self.used = self.clock()
@@ -543,7 +567,11 @@ class Worker:
             return False
         if job.voice:
             # The voice model does one sentence at a time, and a live session decides which model it is.
-            if self._speaking() or self._aloud or self.suspended[job.voice] or self.scheduler.live_voice() not in (None, job.voice):
+            if self._speaking() or self.suspended[job.voice] or self.scheduler.live_voice() not in (None, job.voice):
+                return False
+            if self._aloud and job.priority < self._aloud.priority:
+                self._hush()                     # the owner does not wait for a guest's sentence
+            if self._aloud:
                 return False
             try:
                 self._load_voice(job.voice)
@@ -555,11 +583,7 @@ class Worker:
     def _hush(self) -> None:
         """A live voice comes first. The theater asks for its sentence again later."""
         if job := self._aloud:
-            self._aloud = None
-            with self.scheduler.cond:
-                if job in self.scheduler.background:
-                    self.scheduler.background.remove(job)
-            job.steps.close()
+            self._call_off(job)
             self._post(job.done, None)
 
     def _fits(self, kind: str, job) -> bool:
@@ -812,12 +836,17 @@ class Worker:
             return
         if now - self.used > UNLOAD_ALL_AFTER:
             self.scheduler.put_control(self._unload_all)
-        elif self.engine.voice and now - self.voice_used > UNLOAD_VOICE_AFTER:
+        elif self.engine.voice and not self._aloud and not self._speaking() and now - self.voice_used > UNLOAD_VOICE_AFTER:
             self.voice_used = now
-            self.scheduler.put_control(self.engine.unload_voice)
+            self.scheduler.put_control(self._unload_voice)
+
+    def _unload_voice(self) -> None:
+        if self._aloud is None and not self._speaking():     # someone may have begun since this was queued
+            self.engine.unload_voice()
 
     def _unload_all(self) -> None:
-        if not self.active and self.clock() - self.used > UNLOAD_ALL_AFTER:      # someone may have started speaking since
+        # someone may have started speaking since
+        if not self.active and self._aloud is None and self.clock() - self.used > UNLOAD_ALL_AFTER:
             self.loaded = False
             self.engine.unload()
 
@@ -860,7 +889,7 @@ class Pipe:
         self.size += len(data)
         if self.size > self.LIMIT:
             log("relay_not_reading")
-            os._exit(3)
+            die(3)
         self.q.put(data)
 
     def _run(self) -> None:
@@ -888,6 +917,17 @@ async def open_gateway(worker: Worker, root: Path) -> None:
         log("gateway_unavailable", error=type(exc).__name__, detail=str(exc)[:200])
 
 
+async def close_gateway(worker: Worker, timeout: float = STOP_WITHIN) -> None:
+    """Leaves nothing behind that this process has started, however it goes."""
+    try:
+        if worker.gateway:
+            await asyncio.wait_for(worker.gateway.stop(), timeout)
+    except Exception as exc:                     # noqa: BLE001 - we are leaving in any case
+        log("gateway_stop_failed", error=type(exc).__name__)
+    finally:
+        kill_children()
+
+
 async def serve(a, out_fd: int) -> int:
     guard = Guard()
     budget = Budget(guard.footprint)
@@ -903,7 +943,7 @@ async def serve(a, out_fd: int) -> int:
 
     def over_cap(footprint: int) -> None:
         log("over_memory_cap", footprint=footprint)
-        os._exit(5)
+        die(5)
 
     Watch(budget, over_cap).start()
     worker.loop = loop = asyncio.get_running_loop()
@@ -922,7 +962,9 @@ async def serve(a, out_fd: int) -> int:
             log("load_failed", error=worker.fatal, detail=str(exc)[:200])
 
     worker.scheduler.put_control(preload)
-    await open_gateway(worker, a.models.resolve().parent if a.root is None else a.root)
+    # The relay ends us with SIGTERM, which by itself would skip every `finally` below.
+    ending, me = [], asyncio.current_task()
+    loop.add_signal_handler(signal.SIGTERM, lambda: ending or (ending.append(True), me.cancel()))
     reader = asyncio.StreamReader(limit=1 << 20)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
 
@@ -940,11 +982,12 @@ async def serve(a, out_fd: int) -> int:
                 worker.send_json(0, worker.stats())
                 if worker.fatal or worker.clock() - worker.heartbeat > 120:
                     log("exiting", reason=worker.fatal or "stalled")
-                    os._exit(2)
+                    die(2)
 
     task = asyncio.create_task(ticks())
-    task.add_done_callback(lambda t: t.cancelled() or (log("tick_failed", error=repr(t.exception())), os._exit(4)))
+    task.add_done_callback(lambda t: t.cancelled() or (log("tick_failed", error=repr(t.exception())), die(4)))
     try:
+        await open_gateway(worker, a.models.resolve().parent if a.root is None else a.root)
         while True:
             head = await reader.readexactly(wire.PIPE.size)
             length, conn, kind = wire.PIPE.unpack(head)
@@ -953,6 +996,14 @@ async def serve(a, out_fd: int) -> int:
             worker.receive(conn, kind, await reader.readexactly(length - 5))
     except asyncio.IncompleteReadError:
         log("relay_gone")
+    except asyncio.CancelledError:
+        if not ending:
+            raise
+        log("terminated")
+    finally:
+        ending.append(True)                      # a SIGTERM from now on changes nothing
+        await close_gateway(worker)
+        worker.scheduler.stop()
     return 0
 
 

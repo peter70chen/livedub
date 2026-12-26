@@ -204,6 +204,37 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         s = await (await self.other.get(f"/api/v1/theater/jobs/{theirs}")).json()
         self.assertEqual(s["voice_note"], "owner_active")
 
+    async def test_owner_comes_first_from_the_moment_a_video_is_sent(self):
+        g = await self.connect(await self.token(), "kokoro")
+        self.assertEqual((await self.until(g, "session.ready"))["mode"], "voice")
+        await self.sign_in(self.http, tier="owner")
+        job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]
+        self.assertEqual((await self.until(g, "voice.unavailable"))["reason"], "owner_active")
+        for state, active in (("resolving", True), ("preparing", True), ("ready", False), ("error", False)):
+            self.g.jobs[job].state = state       # nobody is playing it
+            self.assertEqual(self.b.worker.owner_active(), active, state)
+
+    async def test_owners_reading_ahead_comes_before_a_guests_guess(self):
+        s = self.b.worker.scheduler
+        await self.b.ready(Client(self.b, 1))
+        g = await self.connect(await self.token())
+        await self.until(g, "session.ready")
+        with s.cond:                             # the models' thread waits while we look
+            for l in s.lanes:
+                l.partial = f"guess {l.priority}"
+            s.background += [mock.Mock(priority=1), mock.Mock(priority=0)]
+            picked = [s._pick() for _ in range(4)]
+        self.assertEqual([(kind, job if kind == "partial" else job.priority) for kind, _, job in picked],
+                         [("partial", "guess 0"), ("background", 0), ("partial", "guess 1"), ("background", 1)])
+
+    async def test_health_counts_open_videos(self):
+        await self.sign_in(self.http, tier="owner")
+        job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]
+        self.assertEqual((self.g.health()["jobs"], self.g.health()["active"]), (1, 1))
+        self.g.jobs[job].synced -= 1e4
+        self.g.jobs[job].created -= 1e4
+        self.assertEqual((self.g.health()["jobs"], self.g.health()["active"]), (1, 0))
+
     async def test_missing_programs_are_named(self):
         await self.sign_in(self.http, tier="owner")
         with mock.patch("server.gateway.missing_tools", return_value=["yt-dlp"]):

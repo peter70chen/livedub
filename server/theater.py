@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import time
 import wave
 from dataclasses import dataclass, field
@@ -31,6 +32,8 @@ READ = 2.0                           # seconds of sound per step
 LONGEST = 14.0                       # an unfinished sentence is not held any longer
 MAX_RATE = 1.22                      # a translation longer than its original is spoken this much faster at most
 CONTEXT = 3
+RETRY, RETRY_MOST = 1.0, 10.0        # seconds before the sound is asked for again after the connection broke
+BREAKS, SHORT = 5, 2                 # that often at the same place; a video whose sound simply ends earlier
 VOICE_RATE = 24000
 TUNING = Tuning(end_silence=0.32, soft_cap=6.0, hard_cap=10.0, soft_gap=0.2)     # there is time for whole sentences
 WATCHING, GUEST_IDLE, PREFETCH = 15.0, 180.0, 120.0
@@ -41,6 +44,10 @@ HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
 
 class TheaterError(Exception):
     """str(exc) is a code for the client."""
+
+
+class Interrupted(Exception):
+    """The sound stopped before its end. What is missing must be read again."""
 
 
 def video_id(text: str) -> str | None:
@@ -176,18 +183,57 @@ def missing_tools(root: Path) -> list[str]:
     return [t for t in ("yt-dlp", "ffmpeg") if not find_tool(t, root)]
 
 
+_children: set = set()               # yt-dlp and ffmpeg, each with a process group of its own
+
+
+async def spawn(*args: str, **options):
+    async def begin():
+        p = await asyncio.create_subprocess_exec(*args, start_new_session=True, **options)
+        _children.add(p)
+        return p
+    starting = asyncio.ensure_future(begin())
+    try:
+        return await asyncio.shield(starting)
+    except asyncio.CancelledError:               # asyncio would end the program, but not what that has started already
+        for p in await asyncio.gather(starting, return_exceptions=True):
+            if not isinstance(p, BaseException):
+                await finish(p)
+        raise
+
+
+def kill(p) -> None:
+    """With everything it has started: yt-dlp runs ffmpeg."""
+    if p.returncode is None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):        # it has just ended
+            pass
+
+
+def kill_children() -> None:
+    """Before a sudden exit. They would go on without us."""
+    for p in list(_children):
+        kill(p)
+
+
+async def finish(p) -> None:
+    kill(p)
+    try:
+        await p.wait()
+    finally:
+        _children.discard(p)
+
+
 async def run(*args: str, timeout: float, data: bytes | None = None) -> tuple[int, bytes, bytes]:
     env = {"HOME": os.environ.get("HOME", "/"), "LANG": "en_US.UTF-8",
            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}      # yt-dlp looks for its JavaScript runtime
-    p = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
-                                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+    p = await spawn(*args, stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
     try:
         out, err = await asyncio.wait_for(p.communicate(data), timeout)
         return p.returncode, out, err
     finally:
-        if p.returncode is None:                 # timed out or cancelled
-            p.kill()
-            await p.wait()
+        await finish(p)                          # timed out or cancelled, if it is still there
 
 
 def google_video(url: str) -> bool:
@@ -267,27 +313,32 @@ class Decoder:
 
     def __init__(self, process):
         self.process = process
+        self.failed = False                      # ended with an error, not at the end of the file
 
     @classmethod
     async def start(cls, ffmpeg: str, source: str, at: float) -> "Decoder":
         network = ["-reconnect", "1", "-reconnect_delay_max", "3", "-rw_timeout", "15000000"] if source.startswith("https:") else []
-        return cls(await asyncio.create_subprocess_exec(
+        return cls(await spawn(
             ffmpeg, "-nostdin", "-loglevel", "error", *network, "-ss", f"{at:.3f}", "-i", source, "-vn", "-ac", "1",
             "-ar", str(RATE), "-f", "s16le", "pipe:1", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=1 << 18))
 
     async def read(self, seconds: float) -> np.ndarray:
-        """Shorter than asked for only at the end."""
+        """Shorter than asked for only at the end, or where the connection broke: see `failed`."""
         try:
             data = await asyncio.wait_for(self.process.stdout.readexactly(int(seconds * RATE) * 2), 30)
         except asyncio.IncompleteReadError as end:
             data = end.partial
+            try:
+                self.failed = await asyncio.wait_for(self.process.wait(), 5) != 0
+            except asyncio.TimeoutError:
+                self.failed = True
+        except asyncio.TimeoutError:
+            data, self.failed = b"", True
         return np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(np.float32) / 32768
 
     async def close(self) -> None:
-        if self.process.returncode is None:
-            self.process.kill()
-            await self.process.wait()
+        await finish(self.process)
 
 
 # -- one viewer's video -------------------------------------------------------
@@ -327,7 +378,7 @@ class Job:
     def __post_init__(self):
         now = self.clock()
         self.created = self.synced = self.played = now
-        self.audio: dict[int, bytes] = {}
+        self.breaks, self.broke_at = 0, -1e9     # interruptions in a row at about the same moment
         self.language = None if self.source == "auto" else self.source
         self.heard: list[str] = []
         self.wake = asyncio.Event()
@@ -462,19 +513,53 @@ class Job:
                         await run.decoder.close()
                     run = Run(at, Segmenter(self.worker.vad.stream(), TUNING))
                     run.decoder = await self.media.open(at)
-                if await self._advance(run):
+                try:
+                    ended = await self._advance(run)
+                except Interrupted:
+                    self.worker.count("theater_interrupted")
+                    await run.decoder.close()
+                    run = None
+                    await self._recover()
+                    continue
+                if ended:
                     await run.decoder.close()
                     run = None
         finally:
             if run and run.decoder:
                 await run.decoder.close()
 
+    async def _recover(self) -> None:
+        """Then reading goes on from the first moment that is missing."""
+        await asyncio.sleep(min(RETRY * 2 ** (self.breaks - 1), RETRY_MOST))
+        if self.breaks == 3 and not self.media.file:         # YouTube's addresses expire
+            try:
+                await self.media.resolve()
+            except (TheaterError, OSError, ValueError):
+                pass
+
+    def _cut_off(self, run: Run, at: float, limit: float) -> bool:
+        """The sound stopped at `at`. Was that too early? ffmpeg may report success when a connection breaks,
+        so the length of the video counts as well."""
+        end, failed = min(self.media.duration or float("inf"), limit), run.decoder.failed
+        early = at < end - 3 and (failed or end != float("inf"))
+        if at >= limit or not (failed or early):
+            return False
+        self.breaks = self.breaks + 1 if abs(at - self.broke_at) < 1 else 1
+        self.broke_at = at
+        if self.breaks <= (BREAKS if failed and early else SHORT):
+            return True
+        if early and not self.timeline.covered:
+            raise TheaterError("audio_unavailable")
+        if early and failed:
+            raise TheaterError("audio_interrupted")
+        return False                             # it ends here every time: that is all there is
+
     async def _advance(self, run: Run) -> bool:
         """One step. True when there is nothing more to read here."""
         pcm = await run.decoder.read(READ)
         last, limit = len(pcm) < int(READ * RATE), self.timeline.limit(run.done)
-        if last and not len(pcm) and run.segmenter.position == 0 and run.begin < (self.media.duration or 0) - 3:
-            raise TheaterError("audio_unavailable")
+        if last and self._cut_off(run, run.begin + (run.segmenter.position + len(pcm)) / RATE, limit):
+            raise Interrupted
         spans = run.segmenter.push(np.concatenate([pcm, np.zeros(RATE, np.float32)]) if last else pcm)
         for span in spans:
             start, stop = run.begin + span.start / RATE, run.begin + span.end / RATE
@@ -585,16 +670,31 @@ class Job:
                 pcm = b""
             if pcm is None:                      # a live voice was using the model
                 await asyncio.sleep(0.5)
-            elif pcm:
-                self.audio[cue.id] = pcm
+            elif pcm and self._store(cue, pcm):
                 self.timeline.voiced(cue, len(pcm) / 2 / VOICE_RATE)
             else:
                 cue.tries += 1
 
+    def _voice_file(self, id: int) -> Path:
+        return Path(self.media.folder) / f"cue-{id}.pcm"
+
+    def _store(self, cue: Cue, pcm: bytes) -> bool:
+        """On disk: an hour is 170 MB, and the worker ends itself when it needs more than its share of memory."""
+        try:
+            self._voice_file(cue.id).write_bytes(pcm)
+            return True
+        except OSError:
+            self.worker.count("theater_voice_errors")
+            return False
+
     async def sound(self, id: int, speed: float) -> bytes | None:
         """The voice of one cue as WAV, fitted to its place and to the speed of the video. The pitch stays."""
-        cue, pcm = self.timeline.by_id(id), self.audio.get(id)
-        if cue is None or pcm is None:
+        cue = self.timeline.by_id(id)
+        if cue is None or not cue.seconds:
+            return None
+        try:
+            pcm = await asyncio.to_thread(self._voice_file(id).read_bytes)
+        except OSError:
             return None
         rate = self.timeline.rate(cue) * speed
         if abs(rate - 1) > 0.01:

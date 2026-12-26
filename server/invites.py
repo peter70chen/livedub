@@ -198,9 +198,9 @@ class InviteStore:
         if now >= until:
             self.limiter.failed(peer)
             raise Refused("invalid_ticket")
-        if tier == GUEST:                        # the friend's own invitation: same quota, same end
-            i = self.by_id(parent)
-            if i is None:
+        if tier == GUEST or any(i.id == parent for i in self.invites):
+            i = self.by_id(parent)               # came with an invitation: same quota, same end
+            if i is None:                        # which has ended since
                 raise Refused("invalid_ticket")
             token = secrets.token_urlsafe(32)
             i.web_hash = digest(token)

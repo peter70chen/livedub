@@ -1,9 +1,16 @@
 import asyncio
+import os
+import shutil
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
-from server.theater import Job, Timeline, choose, sentences, spread, video_id
+from server import theater
+from server.theater import Decoder, Job, Timeline, choose, sentences, spread, video_id
 from tests.fakes import Bench, FakeEngine, tone
 
 ID = "dQw4w9WgXcQ"
@@ -11,13 +18,15 @@ ID = "dQw4w9WgXcQ"
 
 class FakeMedia:
     """A video as an array of loudness. Remembers where reading began."""
-    root = folder = "/nonexistent"
+    root = "/nonexistent"
 
     def __init__(self, sound, id=ID, *_):
         self.pcm, self.id, self.duration = sound, id, len(sound) / 16000
         self.title, self.language, self.file = "Test", "en", None
         self.direct = self.sound = {"url": "x"}
         self.opened = []
+        self.breaks = []                         # the connection is lost at these seconds, once each
+        self.folder = Path(tempfile.mkdtemp())
 
     playable = True
     async def resolve(self): pass
@@ -28,8 +37,13 @@ class FakeMedia:
         media, at = self, int(start * 16000)
 
         class D:
+            failed = False
+
             async def read(self, seconds):
                 nonlocal at
+                if media.breaks and at <= media.breaks[0] * 16000 < at + int(seconds * 16000):
+                    self.failed = True
+                    return media.pcm[at:int(media.breaks.pop(0) * 16000)]
                 out = media.pcm[at:at + int(seconds * 16000)]
                 at += len(out)
                 return out
@@ -104,6 +118,9 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.b = Bench(FakeEngine(chunk_s=0.2))
         self.jobs = []
+        p = mock.patch.object(theater, "RETRY", 0.01)
+        p.start()
+        self.addCleanup(p.stop)
 
     async def asyncTearDown(self):
         for j in self.jobs:
@@ -162,3 +179,140 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         j.sync(50, True)
         await self.b.until(lambda: j.state == "error")
         self.assertEqual(j.error, "audio_unavailable")
+
+    async def test_lost_connection_is_read_again_from_where_it_broke(self):
+        j = self.job(talk(8))
+        j.media.breaks = [7.5, 13.2]
+        await self.b.until(lambda: len(j.timeline.cues) == 8)
+        await self.b.until(lambda: j.ready_until > j.media.duration - 0.1)
+        self.assertEqual([round(c.start) for c in j.timeline.cues], [3 * n + 1 for n in range(8)])
+        self.assertEqual((len(j.media.opened), j.error), (3, ""))
+        self.assertLessEqual(j.media.opened[1], 7.5)
+
+    async def test_nothing_after_a_break_counts_as_read(self):
+        with mock.patch.object(theater, "RETRY", 60):
+            j = self.job(talk(8))
+            j.media.breaks = [7.5]
+            await self.b.until(lambda: j.breaks)
+            self.assertLessEqual(j.ready_until, 7.5)
+
+    async def test_connection_that_always_breaks_is_reported(self):
+        j = self.job(talk(8))
+        j.media.breaks = [7.5] * 50
+        await self.b.until(lambda: j.state == "error")
+        self.assertEqual((j.error, len(j.media.opened)), ("audio_interrupted", theater.BREAKS + 1))
+
+    async def test_sound_that_is_shorter_than_the_picture_is_no_error(self):
+        j = self.job(talk(3))
+        j.media.duration = 30.0
+        await self.b.until(lambda: j.ready_until >= 29.9)
+        self.assertEqual((len(j.timeline.cues), j.error), (3, ""))
+
+    async def test_voices_are_on_disk_and_go_with_the_video(self):
+        j = self.job(talk(3))
+        await self.b.until(lambda: j.timeline.cues and all(c.seconds for c in j.timeline.cues) and len(j.timeline.cues) == 3)
+        files = [j.media.folder / f"cue-{c.id}.pcm" for c in j.timeline.cues]
+        self.assertEqual([f.stat().st_size for f in files], [int(0.6 * 24000) * 2] * 3)
+        self.assertFalse([k for k, v in vars(j).items() if isinstance(v, dict) and v])       # none in memory
+        self.assertEqual((await j.sound(j.timeline.cues[0].id, 1))[44:], files[0].read_bytes())
+        files[1].unlink()
+        self.assertIsNone(await j.sound(j.timeline.cues[1].id, 1))
+        await j.close()
+        self.assertFalse(j.media.folder.exists())
+
+    async def test_owner_interrupts_the_sentence_of_a_guest(self):
+        w, order = self.b.worker, []
+
+        def sentence(name, steps):
+            for _ in range(steps):
+                order.append(name)
+                time.sleep(0.002)
+                yield
+            return name
+        guest = asyncio.create_task(w.background(sentence("guest", 5000), True, "kokoro"))
+        await self.b.until(lambda: order)
+        self.assertEqual(await asyncio.wait_for(w.background(sentence("owner", 3), False, "kokoro"), 1), "owner")
+        self.assertIsNone(await asyncio.wait_for(guest, 1))      # told to ask again
+        self.assertEqual(order[-1], "owner")
+
+    async def test_cancelled_work_leaves_nothing_behind(self):
+        w, ended = self.b.worker, []
+
+        def sentence():
+            try:
+                while True:
+                    time.sleep(0.001)
+                    yield
+            finally:
+                ended.append(True)
+        task = asyncio.create_task(w.background(sentence(), False, "kokoro"))
+        await self.b.until(lambda: w._aloud)
+        w.engine.voice, w.voice_used = "kokoro", -1e9
+        w.slow_tick()                            # idle for ages, but it is being used
+        await asyncio.sleep(0.05)
+        self.assertNotIn(("unload_voice",), w.engine.calls)
+        task.cancel()
+        await self.b.until(lambda: ended)
+        self.assertIsNone(w._aloud)
+        self.assertFalse(w.scheduler.background)
+
+
+def alive(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+class ProcessTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    async def test_decoder_knows_an_error_from_the_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            good = Path(folder) / "a.wav"
+            await theater.run("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", str(good), timeout=20)
+            for source, failed, length in ((good, False, 16000), (Path(folder) / "missing.wav", True, 0)):
+                d = await Decoder.start(shutil.which("ffmpeg"), str(source), 0)
+                self.assertAlmostEqual(len(await d.read(2)), length, delta=200)
+                self.assertEqual(d.failed, failed)
+                await d.close()
+        self.assertFalse(theater._children)
+
+    async def test_decoder_killed_in_the_middle_has_failed(self):
+        d = Decoder(await theater.spawn("/bin/sh", "-c", "head -c 6400 /dev/zero; kill -9 $$", stdout=asyncio.subprocess.PIPE))
+        self.assertEqual((len(await d.read(1)), d.failed), (3200, True))
+        await d.close()
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    async def test_cancelling_ends_the_whole_process_group(self):
+        with tempfile.TemporaryDirectory() as folder:
+            note = Path(folder) / "pid"
+            task = asyncio.create_task(theater.run("/bin/sh", "-c", f"sleep 60 & echo $! > {note}; wait", timeout=60))
+            while not (note.exists() and note.read_text().strip()):
+                await asyncio.sleep(0.01)
+            grandchild = int(note.read_text())
+            self.assertTrue(alive(grandchild))
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(0.05)
+            self.assertFalse(alive(grandchild))
+            self.assertFalse(theater._children)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    async def test_cancelled_while_the_program_is_still_being_started(self):
+        create, notes = asyncio.create_subprocess_exec, []
+
+        async def slow(*args, **options):        # it is running, but we have not been told yet
+            p = await create(*args, **options)
+            notes.append((await p.stdout.readline()).decode())
+            await asyncio.sleep(0.05)
+            return p
+        with mock.patch("asyncio.create_subprocess_exec", slow):
+            task = asyncio.create_task(theater.run("/bin/sh", "-c", "sleep 60 & echo $!; wait", timeout=60))
+            while not notes:
+                await asyncio.sleep(0.005)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        await asyncio.sleep(0.05)
+        self.assertFalse(alive(int(notes[0])))
+        self.assertFalse(theater._children)
