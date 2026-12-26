@@ -14,6 +14,14 @@ export function merge(cues, news) {
   return [...byId.values()].sort((a, b) => a.start - b.start || a.id - b.id);
 }
 
+/** What a video that cannot be started yet is busy with; null once it can. `cues`: all that have arrived. */
+export function preparing(info, cues) {
+  if (info?.state === "ready" && info.video.length) return null;
+  if (!info || info.state === "resolving" || !info.video.length) return "讀取影片中";
+  if (!cues.length) return "翻譯首批字幕中";
+  return !info.voice_note && !cues.some(c => c.voice) ? "合成配音中" : "即將完成";
+}
+
 /** Index of the last cue that has begun, -1 before the first. */
 export function indexAt(cues, t) {
   let lo = 0, hi = cues.length;

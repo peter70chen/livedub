@@ -12,8 +12,8 @@
 <link rel="manifest" href="/theater/manifest.json">
 <link rel="apple-touch-icon" href="/theater/icon-180.png">
 <link rel="icon" href="/theater/icon-192.png">
-<link rel="stylesheet" href="/theater/style.css?v=20261226c">
-<script type="module" src="/theater/app.js?v=20261226c"></script>
+<link rel="stylesheet" href="/theater/style.css?v=20261226d">
+<script type="module" src="/theater/app.js?v=20261226d"></script>
 </head>
 <body data-screen="loading">
 <header class="bar">
@@ -59,7 +59,12 @@
     <div class="stage" id="stage">
       <video id="video" playsinline webkit-playsinline preload="auto"></video>
       <div class="overlay" id="overlay" aria-hidden="true"></div>
-      <button id="begin" class="begin" disabled><span id="begin-text">正在解析影片…</span></button>
+      <div class="loading" id="loading" role="status">
+        <i class="spinner" aria-hidden="true"></i>
+        <p id="loading-title"></p>
+        <p class="step"><span id="loading-step"></span><span id="loading-time" aria-hidden="true"></span></p>
+      </div>
+      <button id="begin" class="begin" hidden><span>▶ 準備好了，點此開始播放</span></button>
       <div class="wait" id="wait" hidden>翻譯補讀中…</div>
       <div class="stage-tools">
         <div class="fontsize" role="group" aria-label="字幕字體大小">

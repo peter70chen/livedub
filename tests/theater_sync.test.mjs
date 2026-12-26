@@ -1,7 +1,7 @@
 // node --test tests/theater_sync.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captionAt, clock, merge, mustWait, place, toLoad } from "../web/theater/sync.js";
+import { captionAt, clock, merge, mustWait, place, toLoad, preparing } from "../web/theater/sync.js";
 
 const cues = [{ id: 1, start: 10, end: 13, voice: true }, { id: 2, start: 14, end: 16, voice: true }, { id: 3, start: 40, end: 42, voice: true }];
 
@@ -46,4 +46,15 @@ test("news replace and stay sorted", () => {
   assert.deepEqual(out.map(c => c.id), [1, 4, 2, 3]);
   assert.equal(out[2].voice, false);
   assert.equal(clock(3723), "1:02:03");
+});
+
+test("the wait before playing names what is being done, and ends when the video can start", () => {
+  const info = (state, video = ["sd"], voice_note = "") => ({ state, video, voice_note });
+  assert.equal(preparing(null, []), "讀取影片中");
+  assert.equal(preparing(info("resolving", []), []), "讀取影片中");
+  assert.equal(preparing(info("preparing"), []), "翻譯首批字幕中");
+  assert.equal(preparing(info("preparing"), [{ voice: false }]), "合成配音中");
+  assert.equal(preparing(info("preparing", ["sd"], "off"), [{ voice: false }]), "即將完成");
+  assert.equal(preparing(info("ready", []), [{ voice: true }]), "讀取影片中");
+  assert.equal(preparing(info("ready"), [{ voice: true }]), null);
 });

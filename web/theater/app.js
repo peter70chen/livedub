@@ -1,4 +1,4 @@
-import { captionAt, clock, indexAt, merge, mustWait, place, toLoad } from "./sync.js?v=20261226c";
+import { captionAt, clock, indexAt, merge, mustWait, place, preparing, toLoad } from "./sync.js?v=20261226d";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -238,13 +238,39 @@ async function sync() {
   } finally { busy = false; }
 }
 
+// -- until the first picture ------------------------------------------------------------------------------------------
+let since = 0;
+
+function cover(title, step) {
+  $("loading").hidden = false;
+  $("begin").hidden = true;
+  $("loading-title").textContent = title;
+  $("loading-step").textContent = step;
+}
+
+function waiting() {
+  const step = preparing(info, cues);
+  $("toggle").disabled = !begun && step !== null;
+  if (begun) return;                             // "載入影片中" stays until it plays
+  if (step === null) {
+    $("loading").hidden = true;
+    $("begin").hidden = false;
+  } else cover(info?.voice_note ? "請稍候，正在準備翻譯…" : "請稍候，正在準備翻譯與配音…", step);
+}
+
+function play() {                                // inside a tap: iOS allows sound only from there
+  unlock();
+  begun = true;
+  since = performance.now();
+  cover("請稍候…", "載入影片中");
+  video.play().catch(() => { if (job) { begun = false; waiting(); } });
+  if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({ title: info.title, artist: "LiveDub" });
+  sync();
+}
+for (const e of ["playing", "pause"]) video.addEventListener(e, () => { if (begun) $("loading").hidden = true; });
+
 function status() {
-  const button = $("begin"), ready = info.state === "ready" && info.video.length > 0;
-  if (!begun) {
-    button.disabled = !ready;
-    $("begin-text").textContent = ready ? "▶ 點一下開始播放" : info.state === "resolving" ? "正在解析影片…"
-      : `正在準備第一段翻譯… ${Math.max(0, Math.round(info.ready_until - (video.currentTime || 0)))} 秒`;
-  }
+  waiting();
   document.title = info.title ? `${info.title} — LiveDub` : "LiveDub 劇院模式";
   $("seek").max = info.duration || 1;
   $("note").textContent = [info.title, NOTES[info.voice_note]].filter(Boolean).join("・");
@@ -275,9 +301,8 @@ function leave() {
 function enter(id) {
   leave();
   job = id;
-  $("begin").hidden = false;
-  $("begin").disabled = true;
-  $("begin-text").textContent = "正在解析影片…";
+  since = performance.now();
+  waiting();
   history.replaceState(null, "", "#job=" + id);
   screen("player");
   sync();
@@ -285,8 +310,14 @@ function enter(id) {
 
 async function openVideo(url) {
   $("open-error").textContent = "";
+  const button = $("open-form").querySelector("button");
+  button.disabled = true;
+  button.textContent = "請稍候…";
   try { enter((await api("theater/jobs", { url, source: prefs.source, voice: prefs.voice })).id); } catch (e) {
     e.status === 401 ? signedOut() : failed(e.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "開始";
   }
 }
 
@@ -310,6 +341,10 @@ function hold() {
 
 setInterval(() => {
   if (!job) return;
+  if (!$("loading").hidden) {
+    const waited = Math.floor((performance.now() - since) / 1000);
+    $("loading-time").textContent = waited ? ` · ${waited} 秒` : "";
+  }
   if (ctx) speak();
   show();
   hold();
@@ -321,19 +356,12 @@ setInterval(sync, 1000);
 
 // -- controls ------------------------------------------------------------------------------------------------------
 function toggle() {
-  if (!begun) return;
+  if (!begun) return info && preparing(info, cues) === null ? play() : undefined;
   unlock();
   if (held) { held = 0; return; }
   video.paused ? video.play() : video.pause();
 }
-$("begin").addEventListener("click", () => {
-  unlock();
-  begun = true;
-  video.play().catch(() => { begun = false; $("begin").hidden = false; });
-  $("begin").hidden = true;
-  if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({ title: info.title, artist: "LiveDub" });
-  sync();
-});
+$("begin").addEventListener("click", play);
 video.addEventListener("click", toggle);
 $("toggle").addEventListener("click", toggle);
 $("back").addEventListener("click", () => { video.currentTime = Math.max(0, video.currentTime - 10); });
