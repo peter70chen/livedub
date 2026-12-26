@@ -1,0 +1,60 @@
+{"id": "en01", "lang": "en", "text": "Please open the settings and turn off automatic updates.", "ref": "請開啟設定，關閉自動更新。", "must": ["自動更新"]}
+{"id": "en02", "lang": "en", "text": "I don't think he will come to the meeting tomorrow.", "ref": "我不認為他明天會來開會。", "must": ["不|沒"]}
+{"id": "en03", "lang": "en", "text": "The new laptop costs one thousand two hundred dollars.", "ref": "這台新筆電要價一千兩百美元。", "must": ["1200|1,200|一千兩百|一千二百"]}
+{"id": "en04", "lang": "en", "text": "Did you finish the report?", "ref": "你完成報告了嗎？", "must": ["報告"]}
+{"id": "en05", "lang": "en", "text": "Never leave the door unlocked at night.", "ref": "晚上絕對不要不鎖門。", "must": ["鎖"]}
+{"id": "en06", "lang": "en", "text": "Welcome back to the channel, everyone.", "ref": "歡迎大家回到頻道。", "must": ["頻道"]}
+{"id": "en07", "lang": "en", "text": "Today we are going to talk about how batteries actually work.", "ref": "今天我們要談談電池實際上如何運作。", "must": ["電池"]}
+{"id": "en08", "lang": "en", "text": "The train leaves at seven forty five in the morning.", "ref": "火車早上七點四十五分出發。", "must": ["7|七"]}
+{"id": "en09", "lang": "en", "text": "She said she couldn't believe what had happened.", "ref": "她說她無法相信發生的事。", "must": ["不|無|難以"]}
+{"id": "en10", "lang": "en", "text": "If it rains this weekend, we will stay home and watch a movie.", "ref": "如果這週末下雨，我們會待在家看電影。", "must": ["電影"]}
+{"id": "en11", "lang": "en", "text": "This is not the first time that scientists have tried this experiment.", "ref": "這不是科學家第一次嘗試這個實驗。", "must": ["不是|並非"]}
+{"id": "en12", "lang": "en", "text": "Make sure you subscribe and hit the notification bell.", "ref": "記得訂閱並按下通知鈴鐺。", "must": ["訂閱"]}
+{"id": "en13", "lang": "en", "text": "The company announced that it will hire three hundred people next year.", "ref": "公司宣布明年將聘用三百人。", "must": ["300|三百"]}
+{"id": "en14", "lang": "en", "text": "What do you think about the new design?", "ref": "你覺得新設計怎麼樣？", "must": ["設計"]}
+{"id": "en15", "lang": "en", "text": "The restaurant was good, but the service was terrible.", "ref": "餐廳不錯，但服務很糟。", "must": ["服務"]}
+{"id": "en16", "lang": "en", "text": "You should not drink coffee right before going to bed.", "ref": "睡前不該喝咖啡。", "must": ["不"]}
+{"id": "en17", "lang": "en", "text": "Heat the oil in a pan, then add the garlic and onions.", "ref": "在鍋中熱油，再加入大蒜和洋蔥。", "must": ["洋蔥"]}
+{"id": "en18", "lang": "en", "text": "The population of the city has doubled in the last twenty years.", "ref": "這座城市的人口在過去二十年翻了一倍。", "must": ["20|二十|廿"]}
+{"id": "en19", "lang": "en", "text": "I have no idea where I put my keys.", "ref": "我不知道把鑰匙放哪了。", "must": ["鑰匙"]}
+{"id": "en20", "lang": "en", "text": "Our flight was delayed because of the heavy snow.", "ref": "我們的班機因大雪延誤。", "must": ["雪"]}
+{"id": "en21", "lang": "en", "text": "He didn't say that the project had failed.", "ref": "他沒有說專案失敗了。", "must": ["沒|未|不"]}
+{"id": "en22", "lang": "en", "text": "Artificial intelligence is changing the way we write software.", "ref": "人工智慧正在改變我們撰寫軟體的方式。", "must": ["軟體"]}
+{"id": "en23", "lang": "en", "text": "Turn left at the next traffic light and go straight for two blocks.", "ref": "在下一個紅綠燈左轉，直走兩個街區。", "must": ["左"]}
+{"id": "en24", "lang": "en", "text": "The doctor told him to rest for at least ten days.", "ref": "醫生要他至少休息十天。", "must": ["10|十"]}
+{"id": "en25", "lang": "en", "text": "Honestly, I was not expecting such a beautiful place.", "ref": "老實說，我沒想到這麼美的地方。", "must": ["沒|不"]}
+{"id": "en26", "lang": "en", "text": "Let me show you what happens when we add more water.", "ref": "讓我示範加更多水會怎樣。", "must": ["水"]}
+{"id": "en27", "lang": "en", "text": "The final score was three to one.", "ref": "最終比分是三比一。", "must": ["3|三"]}
+{"id": "en28", "lang": "en", "text": "We need to leave now or we will miss the bus.", "ref": "我們現在得走，不然會錯過公車。", "must": ["公車|巴士"]}
+{"id": "en29", "lang": "en", "text": "This phone has a better camera, but the battery life is worse.", "ref": "這支手機相機較好，但電池續航較差。", "must": ["電池|續航"]}
+{"id": "en30", "lang": "en", "text": "Thank you for watching, and I will see you in the next video.", "ref": "謝謝收看，我們下支影片見。", "must": ["影片"]}
+{"id": "ja01", "lang": "ja", "text": "設定を開いて、自動更新をオフにしてください。", "ref": "請開啟設定，關閉自動更新。", "must": ["自動更新"]}
+{"id": "ja02", "lang": "ja", "text": "彼が明日の会議に来るとは思いません。", "ref": "我不認為他明天會來開會。", "must": ["不|沒"]}
+{"id": "ja03", "lang": "ja", "text": "この新しいパソコンは十二万円です。", "ref": "這台新電腦要十二萬日圓。", "must": ["12|十二"]}
+{"id": "ja04", "lang": "ja", "text": "レポートはもう終わりましたか。", "ref": "報告已經完成了嗎？", "must": ["報告"]}
+{"id": "ja05", "lang": "ja", "text": "夜はドアの鍵を必ずかけてください。", "ref": "晚上請務必鎖門。", "must": ["鎖"]}
+{"id": "ja06", "lang": "ja", "text": "皆さん、こんにちは。今日もチャンネルに来てくれてありがとうございます。", "ref": "大家好，謝謝今天也來到頻道。", "must": ["頻道"]}
+{"id": "ja07", "lang": "ja", "text": "今日は電池の仕組みについてお話しします。", "ref": "今天要談談電池的原理。", "must": ["電池"]}
+{"id": "ja08", "lang": "ja", "text": "電車は朝七時四十五分に出発します。", "ref": "電車早上七點四十五分出發。", "must": ["7|七"]}
+{"id": "ja09", "lang": "ja", "text": "彼女は何が起きたのか信じられないと言っていました。", "ref": "她說無法相信發生了什麼。", "must": ["不|無|難以"]}
+{"id": "ja10", "lang": "ja", "text": "週末に雨が降ったら、家で映画を見ます。", "ref": "週末下雨的話就在家看電影。", "must": ["電影"]}
+{"id": "ja11", "lang": "ja", "text": "この実験が行われたのは初めてではありません。", "ref": "這不是第一次進行這個實驗。", "must": ["不是|並非"]}
+{"id": "ja12", "lang": "ja", "text": "チャンネル登録と高評価をよろしくお願いします。", "ref": "請訂閱頻道並按讚。", "must": ["訂閱"]}
+{"id": "ja13", "lang": "ja", "text": "会社は来年三百人を採用すると発表しました。", "ref": "公司宣布明年將錄用三百人。", "must": ["300|三百"]}
+{"id": "ja14", "lang": "ja", "text": "新しいデザインについてどう思いますか。", "ref": "你覺得新設計怎麼樣？", "must": ["設計"]}
+{"id": "ja15", "lang": "ja", "text": "料理は美味しかったですが、サービスは良くなかったです。", "ref": "料理好吃，但服務不好。", "must": ["不"]}
+{"id": "ja16", "lang": "ja", "text": "寝る前にコーヒーを飲まない方がいいです。", "ref": "睡前最好不要喝咖啡。", "must": ["不|別"]}
+{"id": "ja17", "lang": "ja", "text": "フライパンで油を熱して、にんにくと玉ねぎを加えます。", "ref": "在平底鍋熱油，加入大蒜和洋蔥。", "must": ["洋蔥"]}
+{"id": "ja18", "lang": "ja", "text": "この町の人口は二十年で二倍になりました。", "ref": "這個城鎮的人口二十年間變成兩倍。", "must": ["20|二十"]}
+{"id": "ja19", "lang": "ja", "text": "鍵をどこに置いたのか全然わかりません。", "ref": "完全不知道鑰匙放在哪裡。", "must": ["鑰匙"]}
+{"id": "ja20", "lang": "ja", "text": "大雪のため、飛行機が遅れました。", "ref": "因為大雪，飛機延誤了。", "must": ["雪"]}
+{"id": "ja21", "lang": "ja", "text": "彼はそのプロジェクトが失敗したとは言っていません。", "ref": "他並沒有說那個專案失敗了。", "must": ["沒|未|不"]}
+{"id": "ja22", "lang": "ja", "text": "人工知能はソフトウェアの作り方を変えています。", "ref": "人工智慧正在改變軟體的開發方式。", "must": ["軟體"]}
+{"id": "ja23", "lang": "ja", "text": "次の信号を左に曲がって、まっすぐ行ってください。", "ref": "下個紅綠燈左轉，然後直走。", "must": ["左"]}
+{"id": "ja24", "lang": "ja", "text": "医者は少なくとも十日間休むように言いました。", "ref": "醫生說至少要休息十天。", "must": ["10|十"]}
+{"id": "ja25", "lang": "ja", "text": "正直に言うと、こんなに綺麗な場所だとは思っていませんでした。", "ref": "老實說，沒想到是這麼美的地方。", "must": ["沒|不"]}
+{"id": "ja26", "lang": "ja", "text": "水をもっと加えるとどうなるか見てみましょう。", "ref": "來看看加更多水會怎樣。", "must": ["水"]}
+{"id": "ja27", "lang": "ja", "text": "試合は三対一で終わりました。", "ref": "比賽以三比一結束。", "must": ["3|三"]}
+{"id": "ja28", "lang": "ja", "text": "今すぐ出ないと、バスに間に合いません。", "ref": "現在不出門就趕不上公車。", "must": ["公車|巴士"]}
+{"id": "ja29", "lang": "ja", "text": "このカメラは性能がいいですが、電池が長持ちしません。", "ref": "這台相機性能好，但電池不耐用。", "must": ["電池"]}
+{"id": "ja30", "lang": "ja", "text": "ご視聴ありがとうございました。また次の動画でお会いしましょう。", "ref": "謝謝收看，下支影片再見。", "must": ["影片"]}

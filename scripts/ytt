@@ -1,0 +1,27 @@
+#!/bin/bash
+# Management command for the server Mac. Installed as ~/yt-live-translate/ytt
+set -eu
+ROOT=$(cd "$(dirname "$0")" && pwd)
+cfg() { /usr/bin/plutil -extract "$1" raw -o - "$ROOT/run/service.json"; }
+LABEL=$(cfg label 2>/dev/null) || LABEL=org.livedub.server
+DOMAIN="gui/$(id -u)"; PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+api() { # method path; the token goes through stdin, not the process list
+  printf 'header = "X-Admin-Token: %s"\n' "$(cat "$ROOT/run/admin.token")" |
+    curl -sS -m 5 -K - -X "$1" "http://127.0.0.1:$(cfg admin_port)$2"; }
+case "${1:-help}" in
+  start)   launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || launchctl bootstrap "$DOMAIN" "$PLIST"; echo "已啟動" ;;
+  stop)    launchctl bootout "$DOMAIN/$LABEL"; echo "已停止（下次登入會自動啟動；要永久停用請另執行 ytt disable）" ;;
+  restart) launchctl kickstart -k "$DOMAIN/$LABEL"; echo "已重新啟動" ;;
+  disable) launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; launchctl disable "$DOMAIN/$LABEL"; echo "已停用" ;;
+  enable)  launchctl enable "$DOMAIN/$LABEL"; launchctl bootstrap "$DOMAIN" "$PLIST"; echo "已啟用" ;;
+  status)  api GET /health | /usr/bin/python3 -m json.tool ;;
+  metrics) api GET /metrics ;;
+  pair)    api POST /pair | /usr/bin/plutil -extract pin raw -o - - | sed 's/^/配對碼（30 分鐘內有效）：/' ;;
+  devices) api GET /devices | /usr/bin/python3 -m json.tool ;;
+  revoke)  api POST "/revoke/${2:?用法：ytt revoke <裝置 id>}" ;;
+  logs)    tail -n "${2:-40}" -F "$ROOT/logs/relay.log" "$ROOT/logs/worker.log" ;;
+  mt)      case "${2:-}" in 4bit) m=mt ;; 8bit) m=mt_8bit ;; *) echo "用法：ytt mt 4bit|8bit"; exit 1 ;; esac
+           /usr/bin/plutil -replace mt -string "$m" "$ROOT/run/service.json"; "$0" restart ;;
+  allow)   /usr/bin/plutil -insert tailnet_peers -string "${2:?用法：ytt allow <Tailscale IP>}" -append "$ROOT/run/service.json"; "$0" restart ;;
+  *) echo "用法：ytt start|stop|restart|enable|disable|status|metrics|pair|devices|revoke <id>|logs|mt 4bit|8bit|allow <ip>" ;;
+esac

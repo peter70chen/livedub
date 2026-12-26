@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.build/
+.venv/
+.DS_Store
+# machine-private: ports, keys, tokens, models, audio, logs
+run/
+models/
+logs/
+fixtures/audio/
+*.p12
+*.pem
+*.zip
+*.app/

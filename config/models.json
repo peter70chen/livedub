@@ -1,0 +1,77 @@
+{
+  "models": {
+    "asr_small": {
+      "optional": true,
+      "id": "mlx-community/Qwen3-ASR-0.6B-8bit",
+      "revision": "89e96d92ba34aca20b3e29fb10cc284097d1219f",
+      "license": "apache-2.0",
+      "include": [
+        "*"
+      ]
+    },
+    "asr": {
+      "id": "mlx-community/Qwen3-ASR-1.7B-8bit",
+      "revision": "a8379a2e2f9e313c9292cdf1af4055ab56d50d55",
+      "license": "apache-2.0",
+      "include": [
+        "*"
+      ]
+    },
+    "mt": {
+      "optional": true,
+      "id": "mlx-community/translategemma-4b-it-4bit",
+      "revision": "5788ec08c047f3f2e17808101b8d9566ac930d58",
+      "license": "gemma (https://ai.google.dev/gemma/terms)",
+      "include": [
+        "*"
+      ]
+    },
+    "tts_base": {
+      "id": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit",
+      "revision": "e7dd0585652209fa0d7783659aad4e8a324de11c",
+      "license": "apache-2.0",
+      "include": [
+        "*"
+      ]
+    },
+    "tts_qwen": {
+      "id": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit",
+      "revision": "41d3337e8b7f2843a75841595fc14e4b9a7a4b96",
+      "license": "apache-2.0",
+      "include": [
+        "*"
+      ]
+    },
+    "tts_kokoro": {
+      "id": "mlx-community/Kokoro-82M-bf16",
+      "revision": "a71e4d38b236d968966a2002c4c895dbd12b1c3c",
+      "license": "apache-2.0",
+      "include": [
+        "*.json",
+        "*.safetensors",
+        "README.md"
+      ],
+      "exclude": [
+        "samples/*"
+      ]
+    },
+    "vad": {
+      "id": "onnx-community/silero-vad",
+      "revision": "e71cae966052b992a7eca6b17738916ce0eca4ec",
+      "license": "mit",
+      "include": [
+        "onnx/model.onnx",
+        "README.md",
+        "config.json"
+      ]
+    },
+    "mt_8bit": {
+      "id": "mlx-community/translategemma-4b-it-8bit",
+      "revision": "baae977ca2c0d67967d0b9b3a015b9733ae161d6",
+      "license": "gemma (https://ai.google.dev/gemma/terms)",
+      "include": [
+        "*"
+      ]
+    }
+  }
+}

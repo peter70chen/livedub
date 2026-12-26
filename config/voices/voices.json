@@ -1,0 +1,15 @@
+{
+ "_about": "Reference clips for server/natural.py. Synthetic voices designed from the descriptions below with Qwen3-TTS VoiceDesign (Apache-2.0); they are not recordings or copies of a person. Texts are Simplified on purpose: with Traditional text the model tends to speak Cantonese. The half second of silence at the end is on purpose too: without it the model begins every sentence with 0.5 to 0.8 s of its own.",
+ "taiwan-f": {
+  "text": "哈啰大家好，欢迎回来。我是在台南长大的，从三岁到十四岁，都住在山上的老家。",
+  "model": "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit@f90d617701d9f7f4ca499291e0b57f2b3c2fd2ee",
+  "seed": 1028,
+  "description": "A relaxed Taiwanese woman, about 30, natural mid-pitched voice. Taiwanese Mandarin accent: soft, barely retroflex zh/ch/sh, no erhua, gentle flat intonation. Conversational, slightly fast, not a news anchor."
+ },
+ "taiwan-m": {
+  "text": "哈啰大家好，欢迎回来。我是在台南长大的，从三岁到十四岁，都住在山上的老家。",
+  "model": "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit@f90d617701d9f7f4ca499291e0b57f2b3c2fd2ee",
+  "seed": 1026,
+  "description": "三十岁左右的台湾男性，中等音高，温和自然。台湾国语腔调：翘舌音 zh、ch、sh、r 发得很轻，接近 z、c、s，完全没有儿化音和北方口音，语调柔和平缓。说普通话。像台北人平常跟朋友聊天，放松、真实，不甜腻、不做作、不像播音员。语速偏快。"
+ }
+}
