@@ -6,6 +6,7 @@ representations at each point size and scale, including the Retina variants.
 import io
 import math
 import struct
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import cairosvg
@@ -66,10 +67,39 @@ def icns(master):
     return chunk("icns", data)
 
 
+def render_icon():
+    """Render the headphones and live wave, including the glow CairoSVG skips."""
+    size = 3072
+    root = ET.parse(WEB / "favicon.svg").getroot()
+    layers = list(root)
+    root[:] = [root.find("{*}defs")]
+    master = Image.new("RGBA", (size, size))
+
+    def composite(radius=0):
+        png = cairosvg.svg2png(bytestring=ET.tostring(root), output_width=size, output_height=size)
+        layer = Image.open(io.BytesIO(png)).convert("RGBA")
+        if radius:
+            # Blur premultiplied channels to keep the edge of the glow bright.
+            blur = ImageFilter.GaussianBlur(radius * size / 1024)
+            layer = layer.convert("RGBa").filter(blur).convert("RGBA")
+        master.alpha_composite(layer)
+        del root[1:]  # keep the shared definitions
+
+    for layer in layers[1:]:
+        if effect := layer.attrib.pop("filter", None):
+            composite()
+            name = effect.removeprefix("url(#").removesuffix(")")
+            blur = root.find(f".//{{*}}filter[@id='{name}']/{{*}}feGaussianBlur")
+            root.append(layer)
+            composite(float(blur.attrib["stdDeviation"]))
+        else:
+            root.append(layer)
+    composite()
+    return master.convert("RGB")
+
+
 def main():
-    vector = (WEB / "favicon.svg").read_bytes()
-    png = cairosvg.svg2png(bytestring=vector, output_width=2048, output_height=2048)
-    master = Image.open(io.BytesIO(png)).convert("RGB")
+    master = render_icon()
     for size in (32, 64, 180, 192, 512):
         name = "favicon" if size <= 64 else "icon"
         master.resize((size, size), LANCZOS).save(WEB / f"{name}-{size}.png")

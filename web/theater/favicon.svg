@@ -1,43 +1,67 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <title>LiveDub</title>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="ocean" x1=".76" y1="0" x2=".24" y2="1">
-      <stop stop-color="#128ff6"/>
-      <stop offset=".5" stop-color="#1455e4"/>
-      <stop offset="1" stop-color="#211c99"/>
+    <filter id="soften" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <linearGradient id="sea" x1=".22" y1="0" x2=".71" y2="1">
+      <stop stop-color="#07cfa5"/><stop offset=".43" stop-color="#009a9d"/>
+      <stop offset="1" stop-color="#00368b"/>
     </linearGradient>
-    <radialGradient id="sky" cx=".94" cy=".02" r=".88">
-      <stop stop-color="#24e0fa"/>
-      <stop offset="1" stop-color="#18bdff" stop-opacity="0"/>
+    <radialGradient id="light" cx=".21" cy="-.04" r=".81">
+      <stop stop-color="#42f6bc"/><stop offset="1" stop-color="#00b6a5" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="iris" cx="0" cy=".4" r=".8">
-      <stop stop-color="#5246ef"/>
-      <stop offset="1" stop-color="#5548fc" stop-opacity="0"/>
+    <radialGradient id="tide" cx="0" cy="1" r=".82">
+      <stop stop-color="#031d61"/><stop offset="1" stop-color="#003463" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="gloss" x2="0" y2="1">
-      <stop stop-color="white" stop-opacity=".25"/>
-      <stop offset=".07" stop-color="white" stop-opacity=".11"/>
-      <stop offset=".4" stop-color="white" stop-opacity="0"/>
+    <radialGradient id="aqua" cx="1" cy=".8" r=".65">
+      <stop stop-color="#008ade"/><stop offset="1" stop-color="#0075db" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="well">
+      <stop stop-color="#003c61" stop-opacity=".56"/><stop offset="1" stop-color="#00335b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arch" x1="0" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".49" stop-color="#ecfffe"/>
+      <stop offset=".78" stop-color="#ccf8ff"/><stop offset="1" stop-color="#75becf"/>
     </linearGradient>
-    <linearGradient id="frost" x1=".5" y1="0" x2=".5" y2="1">
-      <stop stop-color="white"/>
-      <stop offset=".54" stop-color="#f6fdff"/>
-      <stop offset="1" stop-color="#c1eaff"/>
+    <linearGradient id="shell" x1="0" x2="1" y2=".35">
+      <stop stop-color="#adf2ff"/><stop offset=".29" stop-color="white"/>
+      <stop offset=".68" stop-color="#eefeff"/><stop offset="1" stop-color="#9ad7f0"/>
     </linearGradient>
-    <linearGradient id="echo" x2="0" y2="1">
-      <stop stop-color="#daffff"/>
-      <stop offset="1" stop-color="#68eaff"/>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".46" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#72c4ec" stop-opacity=".5"/>
     </linearGradient>
+    <linearGradient id="signal" x1="0" x2="0" y2="1">
+      <stop stop-color="#f2ffef"/><stop offset=".38" stop-color="#aaffda"/><stop offset="1" stop-color="#26ffc7"/>
+    </linearGradient>
+    <radialGradient id="bloom">
+      <stop stop-color="#00ffcf" stop-opacity=".59"/><stop offset="1" stop-color="#00ffcf" stop-opacity="0"/>
+    </radialGradient>
+    <path id="band" d="M174 603V535C174 338 307 183 512 183S850 338 850 535V603H788V535C788 376 673 261 512 261S236 376 236 535V603Z"/>
+    <rect id="pad" x="182" y="509" width="162" height="299" rx="73"/>
+    <g id="ear" transform="rotate(-12 263 664)">
+      <use xlink:href="#pad" y="7" fill="#8ac6e0"/>
+      <use xlink:href="#pad" fill="url(#shell)"/>
+      <use xlink:href="#pad" fill="url(#shade)"/>
+    </g>
+    <g id="wave">
+      <rect x="401" y="487" width="54" height="173" rx="27"/>
+      <rect x="485" y="402" width="54" height="343" rx="27"/>
+      <rect x="569" y="507" width="54" height="133" rx="27"/>
+    </g>
   </defs>
-  <path fill="url(#ocean)" d="M0 0h1024v1024H0z"/>
-  <path fill="url(#sky)" d="M0 0h1024v1024H0z"/>
-  <path fill="url(#iris)" d="M0 0h1024v1024H0z"/>
-  <path fill="url(#gloss)" d="M0 0h1024v1024H0z"/>
-  <g fill="url(#frost)">
-    <rect x="184" y="399" width="96" height="188" rx="48"/>
-    <rect x="324" y="305" width="96" height="376" rx="48"/>
-    <path d="M464 261a48 48 0 0 1 96 0v358c0 102-52 169-151 192-20 5-31-16-17-30 56-53 72-91 72-162z"/>
-    <rect x="604" y="305" width="96" height="376" rx="48"/>
-    <rect x="744" y="399" width="96" height="188" rx="48" fill="url(#echo)"/>
+  <rect width="1024" height="1024" fill="url(#sea)"/>
+  <rect width="1024" height="1024" fill="url(#light)"/>
+  <rect width="1024" height="1024" fill="url(#tide)"/>
+  <rect width="1024" height="1024" fill="url(#aqua)"/>
+  <ellipse cx="512" cy="535" rx="435" ry="408" fill="url(#well)"/>
+  <ellipse cx="512" cy="575" rx="210" ry="281" fill="url(#bloom)"/>
+  <g filter="url(#soften)">
+    <use xlink:href="#wave" fill="#42ffcd" fill-opacity=".8"/>
   </g>
+  <use xlink:href="#wave" fill="url(#signal)"/>
+  <use xlink:href="#band" y="6" fill="#9edadd"/>
+  <use xlink:href="#band" fill="url(#arch)"/>
+  <use xlink:href="#ear"/>
+  <use xlink:href="#ear" transform="translate(1024 0) scale(-1 1)"/>
 </svg>
