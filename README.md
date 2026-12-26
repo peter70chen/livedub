@@ -27,6 +27,8 @@ It translates **into** Traditional Chinese (Taiwan) from English, Japanese, Kore
 
 Paste a YouTube link, or share it from the YouTube iOS app through a Shortcut. LiveDub reads up to 30 seconds ahead, so captions and voice **start with the original sentence**.
 
+- LiveDub uses creator-uploaded source-language WebVTT when available and falls back to speech recognition. Video metadata helps the translator choose Taiwan terminology.
+- If dubbing falls behind, new lines temporarily use the lighter 美佳 voice. LiveDub switches back once it has built up a buffer.
 - Clear loading status, then a "ready, tap to play" button
 - Adjustable caption size and playback speed (`語速`, 0.75× to 2×); the dubbing follows
 - Searchable transcript, picture in picture, separate volumes for original and dubbing
@@ -154,7 +156,7 @@ The stages overlap: recognition runs while someone is speaking, and the voice st
 
 - **Inference is local.** Audio and captions go only between your host and the devices watching. Live audio and captions are not saved.
 - **What uses the network:** model downloads, YouTube itself, and the tunnel you choose, if any.
-- **Temporary video files** for Theater Mode are deleted when the video is closed or after 30 minutes without use.
+- **Theater cache.** The host saves video, metadata, dubbing, captions and progress under `run/theater/` so playback can resume after a restart. Deleting a job removes its files. Idle jobs expire after 30 minutes, with cleanup on startup if the host was offline.
 - **Watch history** is stored per browser and never sent to the server.
 - **Invite only.** The server keeps only SHA-256 hashes of invite codes and device tokens. Browser tokens are in `HttpOnly`, `SameSite=Strict` cookies, and failed attempts are rate limited.
 - **Strict Content Security Policy:** the Theater page loads scripts only from its own origin and cannot be framed.

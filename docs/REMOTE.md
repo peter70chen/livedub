@@ -56,7 +56,7 @@ ytt invite revoke <邀請碼或 id>                            立刻中斷連�
 - 產生捷徑：`python3 scripts/make-ios-shortcut.py -o /tmp/u.shortcut`，再 `shortcuts sign --mode anyone -i /tmp/u.shortcut -o run/livedub.shortcut`。
 
 伺服器從播放位置往前預讀 30 秒，所以字幕和口譯會和原句同時開始。跳到別處時從該處重新預讀。
-只支援已上傳的影片。直播請用 Mac 的即時側錄。影片暫存在 `run/theater`，關閉或 30 分鐘沒有使用就刪除。
+只支援已上傳的影片。直播請用 Mac 的即時側錄。主機在 `run/theater` 暫存影片、影片資訊、配音和字幕。`cues.json` 保存翻譯進度，服務重啟後可沿用原本的工作。刪除工作或閒置 30 分鐘後會清除暫存，啟動時也會清理過期檔案。
 
 請只用於自己有權觀看的影片，並遵守 YouTube 的服務條款。
 
