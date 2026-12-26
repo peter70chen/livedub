@@ -17,6 +17,28 @@ Text messages are JSON (≤ 16 KiB). Times are microseconds of *captured* audio 
 A PIN has 8 digits, exists only in memory, lives 30 minutes and is made on request. 5 wrong PINs per address
 in 5 minutes (30 per minute overall) are answered with `rate_limited`. Paired devices are not affected.
 
+## Remote access (gateway)
+
+The same protocol without `auth.*` from the client, at `wss://<host>/ws/translate`, with a normal certificate and
+`Authorization: Bearer <device_token>`. A wrong token gets HTTP 401 before the upgrade. The server begins with `auth.ok`.
+
+| Request | Answer |
+|---|---|
+| `POST /api/v1/pair {invite_code, device_label}` | `{device_token, tier, expires, minutes_left}`; 403 `invalid_invite`, 429 `rate_limited` |
+| `GET /api/v1/me` | the same without the token; 401 when access has ended |
+
+On revocation: `error {code: "revoked"｜"expired"}`, then close code 4003. `busy` has two more reasons for guests, `guest_capacity`
+and `quota`; `voice.unavailable` and `session.closed` have `owner_active`, and `session.closed` has `quota`.
+
+`theater.link {url}` works on any authenticated connection, before a session too. Answer: `theater.link {url}`, an address that signs a
+browser in once within 60 s, or `theater.link {code}`: `theater_unavailable`, `theater_no_url`.
+
+### Theater
+
+`POST /api/v1/theater/jobs {url, source?, voice?}` → job. `POST …/jobs/{id}/sync {position, playing, since}` once a second and after a jump →
+`{state, ready_until, cues, rev, video, voice_note}`; `cues` are those changed after `since`. `GET …/video`, `…/audio/{cue}.wav?speed=`,
+`…/cues.json`, `…/captions.vtt`. `POST /api/v1/cast {url}` does the same for the iOS Shortcut; the page collects it with `GET /api/v1/cast`.
+
 ## Session
 
 Every message after `session.start` carries `sid` and `epoch`. Data of an older epoch is ignored.

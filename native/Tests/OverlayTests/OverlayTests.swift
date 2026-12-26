@@ -138,9 +138,10 @@ final class OverlayTests: XCTestCase {
     func testSettingsFitWithoutScrollingAndUnfold() throws {
         let (session, prefs, defaults) = rig()
         let overlay = Overlay(session: session, prefs: prefs, defaults: defaults)
+        let theater = Theater(connector: Connector(server: .init(keyHash: "", port: 1, tailscaleHost: ""), store: KeychainStore(), deviceName: "t"), prefs: prefs)
         func window(_ advanced: Bool) -> NSWindow {
             let w = NSWindow(contentViewController: NSHostingController(rootView:
-                SettingsView(session: session, prefs: prefs, overlay: overlay, advanced: advanced)))
+                SettingsView(session: session, prefs: prefs, overlay: overlay, theater: theater, clipboard: InviteClipboard(), advanced: advanced)))
             w.appearance = NSAppearance(named: .darkAqua)
             w.orderFrontRegardless()
             settle(0.4)
@@ -150,7 +151,7 @@ final class OverlayTests: XCTestCase {
             if let s = v as? NSScrollView, let d = s.documentView, d.frame.height > s.contentSize.height + 1 { return true }
             return v.subviews.contains(where: scrolls)
         }
-        XCTAssertFalse(SettingsView(session: session, prefs: prefs, overlay: overlay).advanced)
+        XCTAssertFalse(SettingsView(session: session, prefs: prefs, overlay: overlay, theater: theater, clipboard: InviteClipboard()).advanced)
         for on in [false, true] {
             prefs.voiceOn = on
             let w = window(false), v = try XCTUnwrap(w.contentView)

@@ -14,6 +14,7 @@ public final class WorkerProcess {
     public private(set) var restarts = -1
     public var onMessage: (PipeMessage) -> Void = { _ in }
     public var onExit: () -> Void = {}
+    public var onStart: () -> Void = {}
 
     public init(root: URL, mt: String, queue: DispatchQueue) {
         self.root = root
@@ -54,6 +55,7 @@ public final class WorkerProcess {
         process = p
         input = stdin.fileHandleForWriting
         log("worker_started", ["pid": p.processIdentifier])
+        onStart()
     }
 
     private func openLog() -> FileHandle {

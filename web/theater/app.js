@@ -1,0 +1,439 @@
+import { captionAt, clock, indexAt, merge, mustWait, place, toLoad } from "./sync.js";
+
+const $ = id => document.getElementById(id);
+const video = $("video"), body = document.body;
+const DUCKED = 0.18, GIVE_UP_WAITING = 20000;
+
+const MESSAGES = {
+  invalid_invite: "邀請碼不正確、已使用過或已過期，請向屋主索取新的", invalid_ticket: "登入連結已過期，請重新從 LiveDub App 開啟",
+  rate_limited: "嘗試太多次，請稍後再試", unauthorized: "這台裝置的使用權已結束，請輸入新的邀請碼",
+  not_youtube: "這不是 YouTube 影片網址", live_not_supported: "這是直播。劇院模式只支援已上傳的影片，直播請在 Mac 用「即時側錄」",
+  missing_yt_dlp: "伺服器還沒有安裝 yt-dlp。請在伺服器執行 brew install yt-dlp", missing_ffmpeg: "伺服器還沒有安裝 ffmpeg。請在伺服器執行 brew install ffmpeg",
+  youtube_signin: "YouTube 要求登入驗證，伺服器目前抓不到這部影片", youtube_unavailable: "這部影片無法觀看或是私人影片",
+  youtube_failed: "無法解析這部影片。伺服器的 yt-dlp 可能需要更新", youtube_timeout: "YouTube 沒有回應，請再試一次",
+  video_unavailable: "無法取得影片畫面", audio_unavailable: "無法讀取影片的聲音",
+  quota: "今天的使用時間已用完，明天會自動恢復", guest_capacity: "翻譯主機目前滿載，請稍後再試",
+};
+const NOTES = {
+  owner_active: "屋主使用中，暫時只有字幕", live_session: "即時側錄正在使用口譯，暫時只有字幕", same_language: "中文影片，只顯示字幕",
+  memory: "伺服器記憶體吃緊，暫時只有字幕", paging: "伺服器記憶體吃緊，暫時只有字幕", qwen_busy: "伺服器正在執行其他 AI 工作，暫時只有字幕",
+  second_vm: "伺服器記憶體不足，只提供字幕",
+};
+const say = code => MESSAGES[code] || `發生錯誤（${code}）`;
+
+const saved = JSON.parse(localStorage.getItem("prefs") || "{}");
+const prefs = { original: 0.8, dub: 1, voiceOn: true, duck: true, size: 1, white: false, originalText: true, source: "auto", voice: "taiwan_f", ...saved };
+const keep = change => { Object.assign(prefs, change); localStorage.setItem("prefs", JSON.stringify(prefs)); };
+
+let job = null, info = null, cues = [], rev = 0, begun = false, held = 0, shown = null, following = true;
+
+async function api(path, data, method = data ? "POST" : "GET") {
+  const r = await fetch("/api/v1/" + path, {
+    method, headers: data ? { "Content-Type": "application/json" } : {}, body: data && JSON.stringify(data), credentials: "same-origin",
+  });
+  const reply = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(reply.error || "http_" + r.status), { status: r.status });
+  return reply;
+}
+
+function screen(name) {
+  body.dataset.screen = name;
+  $("new").hidden = name !== "player";
+}
+
+function signedOut(error) {
+  leave();
+  $("pair-error").textContent = error ? say(error) : "";
+  screen("pair");
+}
+
+// -- sound: the original goes through a gain node, because iOS ignores video.volume --------------------------------
+let ctx = null, original = null, dub = null;
+const sounds = new Map();              // cue id + speed -> AudioBuffer, or a promise of one
+let playing = [];                      // {id, source, from, to} in the time of ctx
+
+function unlock() {                    // inside the tap, before anything is awaited
+  if (navigator.audioSession) navigator.audioSession.type = "playback";      // also with the silent switch on
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    original = ctx.createGain();
+    dub = ctx.createGain();
+    ctx.createMediaElementSource(video).connect(original);
+    original.connect(ctx.destination);
+    dub.connect(ctx.destination);
+    levels();
+  }
+  ctx.resume();
+}
+
+let ducked = false;
+function levels() {
+  if (!ctx) return;
+  const level = prefs.original * (ducked && prefs.duck ? DUCKED : 1);
+  original.gain.setTargetAtTime(level, ctx.currentTime, ducked ? 0.06 : 0.2);
+  dub.gain.setTargetAtTime(prefs.dub, ctx.currentTime, 0.03);
+}
+
+function hush() {
+  for (const p of playing) try { p.source.stop(); } catch { /* had not begun */ }
+  playing = [];
+}
+
+const speed = () => video.playbackRate || 1;
+const soundKey = c => `${c.id}@${speed()}`;
+
+function load(c) {
+  const key = soundKey(c);
+  if (sounds.has(key)) return;
+  const url = `/api/v1/theater/jobs/${job}/audio/${c.id}.wav?speed=${speed()}`;
+  sounds.set(key, fetch(url).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b))
+    .then(b => sounds.set(key, b), () => setTimeout(() => sounds.delete(key), 2000)));
+}
+
+const done = new Set();                // cues spoken since the last jump
+function speak() {
+  const now = ctx.currentTime, t = video.currentTime;
+  playing = playing.filter(p => p.to > now);
+  if (prefs.voiceOn && !video.paused && !video.seeking && video.readyState > 2) {
+    for (const c of toLoad(cues, t)) {
+      load(c);
+      const buffer = sounds.get(soundKey(c));
+      if (done.has(c.id) || !(buffer instanceof AudioBuffer)) continue;
+      const busy = Math.max(0, ...playing.map(p => p.to - now)), at = place(c, buffer.duration, t, speed(), busy);
+      if (at === "wait") break;
+      done.add(c.id);
+      if (at === "skip") continue;
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(dub);
+      source.start(now + at.delay, at.offset);
+      playing.push({ id: c.id, source, from: now + at.delay, to: now + at.delay + buffer.duration - at.offset });
+    }
+  }
+  // Up again only 0.35 s after a voice, so that the original does not pump between two sentences.
+  const talking = playing.some(p => p.from - 0.05 <= now && now < p.to) || (ducked && playing.some(p => p.from - now < 0.35));
+  if (talking) quietSince = now;
+  const next = talking || (ducked && now - quietSince < 0.35);
+  if (next !== ducked) { ducked = next; levels(); }
+  if (sounds.size > 80) for (const k of [...sounds.keys()].slice(0, 30)) sounds.delete(k);
+}
+let quietSince = 0;
+
+function jumped() {
+  hush();
+  done.clear();
+  sync();
+}
+for (const e of ["pause", "waiting", "emptied"]) video.addEventListener(e, () => { hush(); done.clear(); });
+video.addEventListener("seeking", jumped);
+video.addEventListener("ratechange", () => { hush(); done.clear(); });
+
+// -- captions --------------------------------------------------------------------------------------------------------
+// The browser's own caption track takes over where the page cannot draw: picture in picture and the native full screen.
+const track = video.addTextTrack("subtitles", "繁體中文（LiveDub）", "zh-TW");
+track.mode = "hidden";
+const native = on => () => { track.mode = on ? "showing" : "hidden"; };
+video.addEventListener("webkitbeginfullscreen", native(true));
+video.addEventListener("webkitendfullscreen", native(false));
+video.addEventListener("enterpictureinpicture", native(true));
+video.addEventListener("leavepictureinpicture", native(false));
+video.addEventListener("webkitpresentationmodechanged", () => native(video.webkitPresentationMode !== "inline")());
+
+const tracked = new Set();
+function addToTrack(c) {
+  if (tracked.has(c.id)) return;
+  tracked.add(c.id);
+  const v = new VTTCue(c.start, c.end, c.zh);
+  v.line = -2;
+  track.addCue(v);
+}
+
+function element(tag, text, name) {
+  const e = document.createElement(tag);
+  e.textContent = text;                          // text from a video is never treated as markup
+  if (name) e.className = name;
+  return e;
+}
+
+function line(c) {
+  const li = document.createElement("li"), b = document.createElement("button");
+  li.dataset.id = c.id;
+  b.append(element("time", clock(c.start)), element("span", c.zh, "zh"), element("span", c.src, "src"));
+  b.addEventListener("click", () => { video.currentTime = c.start; following = true; if (begun) video.play(); });
+  li.append(b);
+  return li;
+}
+
+function received(news) {
+  if (!news.length) return;
+  cues = merge(cues, news);
+  const list = $("lines"), there = new Map([...list.children].map(li => [Number(li.dataset.id), li]));
+  let before = list.firstElementChild;
+  for (const c of cues) {
+    const li = there.get(c.id);
+    if (li) { before = li.nextElementSibling; continue; }
+    list.insertBefore(line(c), before);
+    addToTrack(c);
+  }
+  filter();
+}
+
+function show() {
+  const t = video.currentTime, c = captionAt(cues, t);
+  if (c === shown) return;
+  shown = c;
+  $("now-zh").textContent = c ? c.zh : "";
+  $("now-src").textContent = c ? c.src : "";
+  const p = element("p", c ? c.zh : "");
+  if (c) p.append(element("small", c.src));
+  $("overlay").replaceChildren(...(c ? [p] : []));
+  document.querySelector("#lines li.on")?.classList.remove("on");
+  const at = cues[indexAt(cues, t)], li = at && document.querySelector(`#lines li[data-id="${at.id}"]`);
+  li?.classList.add("on");
+  if (li && following && !$("find").value) {
+    const list = $("lines");
+    list.scrollTo({ top: li.offsetTop - list.clientHeight / 3, behavior: "smooth" });
+  }
+}
+let touched = 0;
+for (const e of ["wheel", "touchmove"]) $("lines").addEventListener(e, () => { following = false; clearTimeout(touched); touched = setTimeout(() => { following = true; }, 6000); }, { passive: true });
+function filter() {
+  const q = $("find").value.trim().toLowerCase();
+  for (const li of $("lines").children) li.hidden = Boolean(q) && !li.textContent.toLowerCase().includes(q);
+}
+$("find").addEventListener("input", filter);
+
+// -- the video on the server ---------------------------------------------------------------------------------------
+let quality = "", busy = false;
+function setVideo() {
+  // The sharp file replaces the first one only while nothing is playing: a new address interrupts the picture.
+  const best = info.video[0];
+  if (!best || best === quality || (quality && begun && !video.paused)) return;
+  const t = video.currentTime;
+  quality = best;
+  video.src = `/api/v1/theater/jobs/${job}/video?q=${best}`;
+  if (t > 0.5) video.addEventListener("loadedmetadata", () => { video.currentTime = t; }, { once: true });
+}
+
+async function sync() {
+  if (!job || busy) return;
+  busy = true;
+  const mine = job;
+  try {
+    const reply = await api(`theater/jobs/${mine}/sync`, { position: video.currentTime || 0, playing: begun && (!video.paused || held > 0), since: rev });
+    if (mine !== job) return;
+    info = reply;
+    rev = info.rev;
+    received(info.cues);
+    if (info.state === "error") return failed(info.error);
+    setVideo();
+    status();
+  } catch (e) {
+    if (e.status === 401) signedOut("unauthorized");
+    else if (e.status === 404) failed("failed_gone");
+    else if (e.status) $("note").textContent = say(e.message);
+    else $("note").textContent = "連線中斷，重新連線中…";
+  } finally { busy = false; }
+}
+
+function status() {
+  const button = $("begin"), ready = info.state === "ready" && info.video.length > 0;
+  if (!begun) {
+    button.disabled = !ready;
+    $("begin-text").textContent = ready ? "▶ 點一下開始播放" : info.state === "resolving" ? "正在解析影片…"
+      : `正在準備第一段翻譯… ${Math.max(0, Math.round(info.ready_until - (video.currentTime || 0)))} 秒`;
+  }
+  document.title = info.title ? `${info.title} — LiveDub` : "LiveDub 劇院模式";
+  $("seek").max = info.duration || 1;
+  const ahead = Math.max(0, Math.round(info.ready_until - video.currentTime));
+  $("note").textContent = [info.title, NOTES[info.voice_note], begun ? `已預讀 ${ahead} 秒` : ""].filter(Boolean).join("・");
+}
+
+function failed(code) {
+  leave();
+  $("open-error").textContent = say(code);
+  screen("open");
+}
+
+function leave() {
+  job = info = shown = null;
+  [cues, rev, begun, held, quality] = [[], 0, false, 0, ""];
+  hush();
+  sounds.clear();
+  done.clear();
+  tracked.clear();
+  for (const c of [...(track.cues || [])]) track.removeCue(c);
+  $("lines").replaceChildren();
+  $("overlay").replaceChildren();
+  $("now-zh").textContent = $("now-src").textContent = "";
+  body.classList.remove("sideways", "filled");
+  video.removeAttribute("src");
+  video.load();
+}
+
+function enter(id) {
+  leave();
+  job = id;
+  $("begin").hidden = false;
+  $("begin").disabled = true;
+  $("begin-text").textContent = "正在解析影片…";
+  history.replaceState(null, "", "#job=" + id);
+  screen("player");
+  sync();
+}
+
+async function openVideo(url) {
+  $("open-error").textContent = "";
+  try { enter((await api("theater/jobs", { url, source: prefs.source, voice: prefs.voice })).id); } catch (e) {
+    e.status === 401 ? signedOut() : failed(e.message);
+  }
+}
+
+// -- keeping picture and translation together -----------------------------------------------------------------------
+let gaveUp = false;
+function hold() {
+  if (!info || !begun) return;
+  const lead = info.ready_until - video.currentTime;
+  if (gaveUp && lead > 4) gaveUp = false;
+  const wait = !gaveUp && mustWait(video.currentTime, info.ready_until, info.duration, held > 0);
+  if (wait && !held && !video.paused) {
+    held = Date.now();
+    video.pause();
+  } else if (held && (!wait || Date.now() - held > GIVE_UP_WAITING)) {      // better without a translation than not at all
+    gaveUp = wait;
+    held = 0;
+    video.play();
+  }
+  $("wait").hidden = !held;
+}
+
+setInterval(() => {
+  if (!job) return;
+  if (ctx) speak();
+  show();
+  hold();
+  $("toggle").textContent = video.paused && !held ? "▶" : "❚❚";
+  if (document.activeElement !== $("seek") || video.paused === false) $("seek").value = video.currentTime;
+  $("clock").textContent = `${clock(video.currentTime)} / ${clock(info?.duration || 0)}`;
+}, 80);
+setInterval(sync, 1000);
+
+// -- controls ------------------------------------------------------------------------------------------------------
+function toggle() {
+  if (!begun) return;
+  unlock();
+  if (held) { held = 0; return; }
+  video.paused ? video.play() : video.pause();
+}
+$("begin").addEventListener("click", () => {
+  unlock();
+  begun = true;
+  video.play().catch(() => { begun = false; $("begin").hidden = false; });
+  $("begin").hidden = true;
+  if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({ title: info.title, artist: "LiveDub" });
+  sync();
+});
+video.addEventListener("click", toggle);
+$("toggle").addEventListener("click", toggle);
+$("back").addEventListener("click", () => { video.currentTime = Math.max(0, video.currentTime - 10); });
+$("seek").addEventListener("change", e => { video.currentTime = Number(e.target.value); });
+$("speed").addEventListener("change", e => { video.playbackRate = Number(e.target.value); });
+$("wide").addEventListener("click", () => {
+  if (body.matches(".sideways, .filled")) return body.classList.remove("sideways", "filled");
+  body.classList.add(innerHeight > innerWidth ? "sideways" : "filled");
+});
+addEventListener("resize", () => body.classList.remove("sideways"));
+$("pip").hidden = !(document.pictureInPictureEnabled || video.webkitSupportsPresentationMode?.("picture-in-picture"));
+$("pip").addEventListener("click", () => {
+  if (video.requestPictureInPicture) video.requestPictureInPicture().catch(() => {});
+  else video.webkitSetPresentationMode("picture-in-picture");
+});
+addEventListener("keydown", e => {
+  if (!job || e.target.matches("input, select, button") || $("help").open) return;
+  if (e.key === " ") { e.preventDefault(); toggle(); }
+  if (e.key === "ArrowLeft") video.currentTime -= 5;
+  if (e.key === "ArrowRight") video.currentTime += 5;
+  if (e.key === "f") $("wide").click();
+});
+
+function apply() {
+  $("original").value = prefs.original;
+  $("dub").value = prefs.dub;
+  $("source").value = prefs.source;
+  $("voice").value = prefs.voice;
+  $("voice-on").setAttribute("aria-pressed", prefs.voiceOn);
+  $("duck").setAttribute("aria-pressed", prefs.duck);
+  $("original-text").setAttribute("aria-pressed", prefs.originalText);
+  body.classList.toggle("no-original", !prefs.originalText);
+  document.documentElement.style.setProperty("--size", prefs.size);
+  document.documentElement.style.setProperty("--caption", prefs.white ? "#fff" : "#ffd60a");
+  levels();
+}
+const change = make => e => { keep(make(e)); apply(); };
+$("original").addEventListener("input", change(e => ({ original: Number(e.target.value) })));
+$("dub").addEventListener("input", change(e => ({ dub: Number(e.target.value) })));
+$("source").addEventListener("change", change(e => ({ source: e.target.value })));
+$("voice").addEventListener("change", change(e => ({ voice: e.target.value })));
+$("duck").addEventListener("click", change(() => ({ duck: !prefs.duck })));
+$("size").addEventListener("click", change(() => ({ size: prefs.size >= 1.45 ? 0.85 : prefs.size + 0.15 })));
+$("colour").addEventListener("click", change(() => ({ white: !prefs.white })));
+$("original-text").addEventListener("click", change(() => ({ originalText: !prefs.originalText })));
+$("voice-on").addEventListener("click", () => { keep({ voiceOn: !prefs.voiceOn }); hush(); done.clear(); apply(); });
+
+$("pair-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const phone = /iPhone|iPad/.exec(navigator.userAgent)?.[0] || "瀏覽器";
+  try {
+    // A code may carry the server's address for the Mac app; here we are on it already.
+    await api("pair", { invite_code: $("code").value.trim().split("@")[0], device_label: phone });
+    $("code").value = "";
+    start();
+  } catch (x) { $("pair-error").textContent = say(x.message); }
+});
+$("open-form").addEventListener("submit", e => { e.preventDefault(); openVideo($("url").value); });
+$("new").addEventListener("click", () => {
+  const old = job;
+  leave();
+  history.replaceState(null, "", "/theater");
+  api(`theater/jobs/${old}`, null, "DELETE").catch(() => {});
+  screen("open");
+});
+
+$("cast-url").textContent = location.origin + "/api/v1/cast";
+$("page-url").textContent = location.origin + "/theater";
+$("help-open").addEventListener("click", () => $("help").showModal());
+$("help-close").addEventListener("click", () => $("help").close());
+$("key").addEventListener("click", async () => {
+  const out = $("key-value");
+  try { out.textContent = (await api("shortcut", {})).token; } catch (e) { out.textContent = e.status === 401 ? "請先輸入邀請碼" : say(e.message); }
+  out.hidden = false;
+});
+
+// -- start ---------------------------------------------------------------------------------------------------------
+async function start() {
+  // Everything secret is behind the #, which browsers do not send and servers do not log.
+  const wanted = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", "/theater");
+  let error = "", me = null;
+  try { me = await api("me"); } catch (e) { if (e.status !== 401) error = e.message; }
+  if (!me && wanted.get("ticket")) try { me = await api("login", { ticket: wanted.get("ticket") }); } catch (e) { error = e.message; }
+  if (!me) return signedOut(error);
+  $("account").textContent = me.minutes_left == null ? "" : `今天還可以使用 ${Math.round(me.minutes_left)} 分鐘`;
+  if (wanted.get("job")) return enter(wanted.get("job"));
+  if (/^[\w-]{11}$/.test(wanted.get("v") || "")) return openVideo("https://youtu.be/" + wanted.get("v"));
+  screen("open");
+  sent();
+}
+
+/** A video the Shortcut has sent from this phone. */
+async function sent() {
+  if (body.dataset.screen === "pair" || body.dataset.screen === "loading") return;
+  try {
+    const { job: id } = await api("cast");
+    if (id && id !== job) enter(id);
+  } catch { /* the next time it comes to the front */ }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sent(); });
+addEventListener("hashchange", start);
+apply();
+start();

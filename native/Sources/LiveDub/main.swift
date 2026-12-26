@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var prefs: Preferences!, session: SessionController!, overlay: Overlay!
+    private var theater: Theater!, publicServer: RemoteEndpoint?
+    private let clipboard = InviteClipboard()
     private var item: NSStatusItem!, window: NSWindow?, keys = HotKeys(), bag: Set<AnyCancellable> = []
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -18,8 +20,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return NSApp.terminate(nil)
         }
         prefs = Preferences(defaultPort: port)
-        session = SessionController(connector: Connector(server: .init(keyHash: hash, port: port, tailscaleHost: host),
-                                                         store: KeychainStore(), deviceName: Host.current().localizedName ?? "Mac"))
+        publicServer = (info["YTPublicURL"] as? String).flatMap(RemoteEndpoint.init)
+        let connector = Connector(server: .init(keyHash: hash, port: port, tailscaleHost: host),
+                                  store: KeychainStore(), deviceName: Host.current().localizedName ?? "Mac")
+        session = SessionController(connector: connector)
+        theater = Theater(connector: connector, prefs: prefs)
         session.settings = prefs.session
         session.applyLevels = { [unowned self] p in
             p.setLevels(voice: Float(prefs.voiceVolume), original: Float(prefs.originalVolume), duckDecibels: prefs.duck)
@@ -37,6 +42,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu = mainMenu()
         openSettings()
     }
+
+    /// A friend copies the code from a message and opens the app: nothing left to type.
+    func applicationDidBecomeActive(_: Notification) {
+        if session != nil, !session.isOn { clipboard.look() }
+    }
+
+    private func accept(_ invite: InviteCode) -> String? {
+        guard let server = invite.host.flatMap(RemoteEndpoint.init) ?? publicServer ?? currentRemote else {
+            return "這組邀請碼沒有伺服器網址，請向屋主索取完整的「LD-XXXX-XXXX@網址」"
+        }
+        clipboard.done()
+        session.stop()
+        (prefs.manual, prefs.manualHost) = (true, server.base)
+        session.settings = prefs.session
+        session.start(pin: invite.code)
+        return nil
+    }
+    private var currentRemote: RemoteEndpoint? { if case .remote(let r) = prefs.session.target { r } else { nil } }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { openSettings(); return false }
     func applicationWillTerminate(_: Notification) { session?.stop() }
@@ -104,6 +127,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("只看字幕", !prefs.voiceOn) { [unowned self] in prefs.voiceOn = false }
         add("字幕＋耳機中文口譯　\(k)S", prefs.voiceOn) { [unowned self] in prefs.voiceOn = true }
         menu.addItem(.separator())
+        add("YouTube 劇院模式（0 秒預讀）") { [unowned self] in
+            theater.open()
+            if theater.askURL { openSettings() }
+        }
+        menu.addItem(.separator())
         add("字幕放大") { [unowned self] in prefs.fontSize = min(72, prefs.fontSize + 4) }
         add("字幕縮小") { [unowned self] in prefs.fontSize = max(16, prefs.fontSize - 4) }
         add(overlay.adjusting ? "完成調整位置" : "調整字幕位置") { [unowned self] in overlay.adjust(!overlay.adjusting) }
@@ -141,7 +169,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openSettings() {
         if window == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(session: session, prefs: prefs, overlay: overlay)))
+            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(
+                session: session, prefs: prefs, overlay: overlay, theater: theater, clipboard: clipboard,
+                accept: { [unowned self] in accept($0) })))
             w.title = "LiveDub"
             w.styleMask = [.titled, .closable, .miniaturizable]
             w.isReleasedWhenClosed = false

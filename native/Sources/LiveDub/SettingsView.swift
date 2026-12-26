@@ -5,14 +5,26 @@ struct SettingsView: View {
     @ObservedObject var session: SessionController
     @ObservedObject var prefs: Preferences
     @ObservedObject var overlay: Overlay
+    @ObservedObject var theater: Theater
+    @ObservedObject var clipboard: InviteClipboard
+    var accept: (InviteCode) -> String? = { _ in nil }
     @State var advanced = false
+    @State private var code = ""
+    @State private var codeError: String?
     @State private var pin = ""
     @State private var devices = OutputDevice.all()
 
     var body: some View {
         Form {
-            Section { status }
-            if case .pairing(let message) = session.state { Section("第一次使用：配對") { pairing(message) } }
+            if let found = clipboard.found { Section { invitation(found) } }
+            Section {
+                status
+                theaterDetails
+            }
+            if case .pairing(let message) = session.state {
+                if case .remote = session.settings.target { Section("輸入邀請碼") { inviting(message) } }
+                else { Section("第一次使用：配對") { pairing(message) } }
+            }
             Section("影片語言") {
                 HStack(spacing: 10) { big("en", "English", "英文"); big("ja", "日本語", "日文") }
                 Picker("其他語言", selection: other) {
@@ -54,6 +66,41 @@ struct SettingsView: View {
         .fixedSize(horizontal: false, vertical: !advanced)       // folded: exactly as tall as its content
         .frame(width: 480, height: advanced ? 760 : nil)
         .environment(\.locale, Locale(identifier: "zh-Hant-TW"))
+    }
+
+    private func invitation(_ found: InviteCode) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("偵測到邀請碼").font(.headline)
+                Text([found.code, found.host].compactMap { $0 }.joined(separator: "・")).font(.callout.monospaced()).foregroundStyle(.secondary)
+                if let codeError { Text(codeError).font(.callout).foregroundStyle(.red) }
+            }
+            Spacer()
+            Button("忽略") { clipboard.done() }
+            Button("一鍵連線") { codeError = accept(found) }.buttonStyle(.borderedProminent)
+        }
+    }
+
+    @ViewBuilder private func inviting(_ message: String?) -> some View {
+        HStack {
+            TextField("邀請碼", text: $code, prompt: Text("LD-XXXX-XXXX")).onSubmit(redeem)
+            Button("連線", action: redeem).disabled(InviteCode.find(in: code) == nil)
+        }
+        if let text = codeError ?? message { Text(text).foregroundStyle(.red) }
+    }
+
+    private func redeem() {
+        guard let found = InviteCode.find(in: code) else { return }
+        codeError = accept(found)
+        if codeError == nil { code = "" }
+    }
+
+    /// Only when there is something to say or to ask: the window has to fit a small screen.
+    @ViewBuilder private var theaterDetails: some View {
+        if theater.askURL {
+            TextField("YouTube 網址", text: $theater.url, prompt: Text("https://youtu.be/…")).onSubmit { theater.open() }
+        }
+        if let m = theater.message { Text(m).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
     }
 
     /// The colour is drawn by hand for the same reason as in `big`.
@@ -98,8 +145,9 @@ struct SettingsView: View {
         heading("連線")
         Toggle("手動指定伺服器", isOn: $prefs.manual)
         if prefs.manual {
-            TextField("IP 位址", text: $prefs.manualHost, prompt: Text("192.168.1.10"))
-            TextField("埠", text: $prefs.manualPort)
+            TextField("IP 或 https:// 網址", text: $prefs.manualHost, prompt: Text("192.168.1.10"))
+            if !RemoteEndpoint.isURL(prefs.manualHost) { TextField("埠", text: $prefs.manualPort) }
+            else if RemoteEndpoint(prefs.manualHost) == nil { Text("網址必須是 https:// 或 wss://").font(.callout).foregroundStyle(.red) }
         } else {
             Text("先找家中網路，找不到就改走 Tailscale").font(.callout).foregroundStyle(.secondary)
         }
@@ -130,6 +178,9 @@ struct SettingsView: View {
                 }
             }
             Spacer()
+            Button("YouTube 劇院模式（0 秒預讀）") { theater.open() }
+                .controlSize(.large).disabled(theater.busy)
+                .help("用瀏覽器開啟目前分頁的 YouTube 影片。先翻譯好再播放，字幕和口譯與畫面同步。直播請按「開始」")
             Button(session.isOn ? "暫停" : "開始") { session.settings = prefs.session; session.toggle() }
                 .controlSize(.large).buttonStyle(.borderedProminent)
         }
@@ -209,6 +260,7 @@ extension SessionController {
         switch route {
         case "lan": "已連線・家中網路"
         case "tailscale": "已連線・Tailscale"
+        case "remote": "已連線・遠端 \(host)"
         default: "已連線・本機"
         }
     }

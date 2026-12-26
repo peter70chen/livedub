@@ -1,0 +1,65 @@
+// When to show and speak what. No page, no sound: only numbers, so that it can be tested (tests/theater_sync.test.mjs).
+// Times are seconds of the video; the video is the only clock.
+
+export const HORIZON = 1.2;        // a voice is handed to the audio hardware this long before it is due
+const LATE = 0.12;                 // up to here a voice still counts as on time
+const REST = 0.35;                 // less than this left of a voice is not worth starting
+const HOLD = 2.5;                  // a caption stays this long if nothing follows it
+
+/** Cues sorted by start; replaces the ones that are already there. */
+export function merge(cues, news) {
+  if (!news.length) return cues;
+  const byId = new Map(cues.map(c => [c.id, c]));
+  for (const c of news) byId.set(c.id, c);
+  return [...byId.values()].sort((a, b) => a.start - b.start || a.id - b.id);
+}
+
+/** Index of the last cue that has begun, -1 before the first. */
+export function indexAt(cues, t) {
+  let lo = 0, hi = cues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].start <= t + 0.02) lo = mid + 1; else hi = mid;
+  }
+  return lo - 1;
+}
+
+/** The caption to show at `t`, or null. */
+export function captionAt(cues, t) {
+  const c = cues[indexAt(cues, t)];
+  return c && t < c.end + HOLD ? c : null;
+}
+
+/** Cues whose voice should be loaded now. */
+export function toLoad(cues, t, ahead = 15) {
+  return cues.filter(c => c.voice && c.end > t && c.start < t + ahead);
+}
+
+/**
+ * Where a voice of `length` seconds (already fitted to `speed`) goes.
+ * Returns {delay, offset} in seconds of real time, "wait" if it is not due yet, or "skip" if it is over.
+ * `busy`: real seconds until the voice before it has finished.
+ */
+export function place(cue, length, t, speed, busy = 0) {
+  const until = (cue.start - t) / speed;
+  if (until > HORIZON) return "wait";
+  if (until >= -LATE) {
+    const delay = Math.max(0, until, busy);
+    return delay - until > 2 ? "skip" : { delay, offset: 0 };
+  }
+  const offset = -until;                         // jumped into the middle of it: go on from there
+  if (busy > 0 || length - offset < REST) return "skip";
+  return { delay: 0, offset };
+}
+
+/** Is the translation ready far enough? `held`: already waiting, so ask for more before going on. */
+export function mustWait(t, readyUntil, duration, held) {
+  if (duration && readyUntil >= duration - 0.6) return false;
+  return readyUntil - t < (held ? 4 : 0.4);
+}
+
+export function clock(t) {
+  t = Math.max(0, Math.floor(t));
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}

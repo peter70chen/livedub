@@ -8,7 +8,44 @@ DOMAIN="gui/$(id -u)"; PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 api() { # method path; the token goes through stdin, not the process list
   printf 'header = "X-Admin-Token: %s"\n' "$(cat "$ROOT/run/admin.token")" |
     curl -sS -m 5 -K - -X "$1" "http://127.0.0.1:$(cfg admin_port)$2"; }
+desk() { # method path [json]; a socket only this user can open, out of reach of any tunnel
+  [ -S "$ROOT/run/gateway.sock" ] || { echo "尚未開啟對外服務，請先執行 ytt gateway on" >&2; return 1; }
+  curl -sS -m 5 --unix-socket "$ROOT/run/gateway.sock" -X "$1" ${3:+-H "Content-Type: application/json" --data-binary "$3"} "http://localhost$2"; }
+invite() {
+  case "${1:-list}" in
+    new) shift; /usr/bin/python3 - "$@" <<'PY' >"$ROOT/run/invite.tmp" || return 1
+import argparse, json
+p = argparse.ArgumentParser(prog="ytt invite new")
+p.add_argument("--name", default="", help="備註")
+p.add_argument("--days", type=float, default=7)
+p.add_argument("--minutes", type=int, default=120, help="每天的分鐘數，0 表示不限")
+p.add_argument("--owner", action="store_true", help="自己的 iPhone 或瀏覽器，30 分鐘內有效")
+a = p.parse_args()
+print(json.dumps({"note": a.name, "days": a.days, "daily_minutes": a.minutes, "tier": "owner" if a.owner else "guest"}))
+PY
+      desk POST /invites "$(cat "$ROOT/run/invite.tmp")" | /usr/bin/python3 -c '
+import json, sys, time
+r = json.load(sys.stdin)
+if "error" in r: sys.exit("無法產生邀請碼：" + r["error"])
+print("邀請碼：" + r["share"])
+print("有效到：" + time.strftime("%Y-%m-%d %H:%M", time.localtime(r["expires"])))
+print("劇院網址：" + (r["theater"] or "尚未設定，請先執行 ytt tunnel"))'
+      rm -f "$ROOT/run/invite.tmp" ;;
+    list) desk GET /invites | /usr/bin/python3 -m json.tool --no-ensure-ascii ;;
+    revoke) desk DELETE "/invites/${2:?用法：ytt invite revoke <邀請碼或 id>}"; echo ;;
+    *) echo "用法：ytt invite new [--name 備註] [--days 7] [--minutes 120] [--owner] | list | revoke <邀請碼或 id>"; return 1 ;;
+  esac; }
+gateway() {
+  case "${1:-}" in
+    on)  cfg gateway_port >/dev/null 2>&1 || (cd "$ROOT/src" && "$ROOT/.venv/bin/python" -m server.install --root "$ROOT" --gateway >/dev/null)
+         "$0" restart; echo "對外服務只在這台 Mac 的 127.0.0.1:$(cfg gateway_port)。要讓其他裝置連線，請執行 ytt tunnel" ;;
+    off) /usr/bin/plutil -remove gateway_port "$ROOT/run/service.json"; "$0" restart ;;
+    *)   desk GET /check; echo ;;
+  esac; }
 case "${1:-help}" in
+  invite)  shift; invite "$@" ;;
+  gateway) shift; gateway "$@" ;;
+  tunnel)  shift; ROOT="$ROOT" exec bash "$ROOT/src/scripts/tunnel.sh" "$@" ;;
   start)   launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || launchctl bootstrap "$DOMAIN" "$PLIST"; echo "已啟動" ;;
   stop)    launchctl bootout "$DOMAIN/$LABEL"; echo "已停止（下次登入會自動啟動；要永久停用請另執行 ytt disable）" ;;
   restart) launchctl kickstart -k "$DOMAIN/$LABEL"; echo "已重新啟動" ;;
@@ -23,5 +60,5 @@ case "${1:-help}" in
   mt)      case "${2:-}" in 4bit) m=mt ;; 8bit) m=mt_8bit ;; *) echo "用法：ytt mt 4bit|8bit"; exit 1 ;; esac
            /usr/bin/plutil -replace mt -string "$m" "$ROOT/run/service.json"; "$0" restart ;;
   allow)   /usr/bin/plutil -insert tailnet_peers -string "${2:?用法：ytt allow <Tailscale IP>}" -append "$ROOT/run/service.json"; "$0" restart ;;
-  *) echo "用法：ytt start|stop|restart|enable|disable|status|metrics|pair|devices|revoke <id>|logs|mt 4bit|8bit|allow <ip>" ;;
+  *) echo "用法：ytt start|stop|restart|enable|disable|status|metrics|pair|devices|revoke <id>|logs|mt 4bit|8bit|allow <ip>"; echo "      ytt gateway on|off|check、ytt invite new|list|revoke、ytt tunnel cloudflare|tailnet|funnel|off" ;;
 esac

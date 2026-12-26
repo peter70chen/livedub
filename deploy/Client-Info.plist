@@ -15,11 +15,14 @@
   <key>LSUIElement</key><false/>
   <key>NSAudioCaptureUsageDescription</key>
   <string>擷取瀏覽器播放的聲音，送到您自己的 LiveDub 伺服器 產生繁體中文字幕與口譯。暫停後就停止擷取，不會錄音存檔。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>讀取目前瀏覽器分頁的 YouTube 網址，用劇院模式開啟。只在您按下按鈕時讀取。</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>在家中區域網路尋找並連線到您自己的 LiveDub 伺服器，以取得即時字幕與口譯。</string>
   <key>NSBonjourServices</key><array><string>_yt-translate._tcp</string></array>
   <key>YTServerKeyHash</key><string>__KEY_HASH__</string>
   <key>YTServerPort</key><string>__WS_PORT__</string>
+  <key>YTPublicURL</key><string>__PUBLIC_URL__</string>
   <key>YTTailscaleHost</key><string>__TS_HOST__</string>
 </dict>
 </plist>

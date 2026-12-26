@@ -5,6 +5,8 @@
 
 - 擷取瀏覽器（或整台電腦）的聲音，字幕浮在影片上方，全螢幕也看得到，不擋滑鼠
 - 自然女聲／自然男聲（台灣口音），也可用 macOS 內建的「美佳」
+- **YouTube 劇院模式**：先翻譯好再播放，字幕和口譯與原句同時開始。Mac 和 iPhone 都用瀏覽器，不必安裝 iOS App
+- 用邀請碼讓朋友從外網連線，可隨時停用（[說明](docs/REMOTE.md)）
 - 出現在 Dock 和選單列，全域快速鍵開始／暫停
 
 ## 架構
@@ -87,6 +89,9 @@ ytt start|stop|restart|enable|disable
 ytt pair / devices / revoke <id>
 ytt mt 8bit|4bit               翻譯模型（4-bit 要先用 assets prepare --only mt 下載）
 ytt allow <ip>                 允許一台 Tailscale 裝置連線
+ytt gateway on|off|check       朋友和劇院模式用的本機服務，預設關閉
+ytt invite new|list|revoke     邀請碼
+ytt tunnel tailnet|cloudflare|funnel|off
 ytt logs                       記錄（沒有聲音、字幕或密碼）
 ```
 
@@ -111,6 +116,7 @@ ytt logs                       記錄（沒有聲音、字幕或密碼）
 
 ```
 python -m unittest discover -s tests         協定、斷句、排程、記憶體保護、台灣用語
+node --test tests/theater_sync.test.mjs      劇院模式的時間對齊
 cd native && swift test                      伺服器與用戶端
 scripts/e2e.sh $ROOT /tmp/e2e                對執行中的伺服器做完整測試，需要已配對的測試裝置
 ```

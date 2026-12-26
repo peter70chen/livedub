@@ -1,0 +1,611 @@
+"""Theater: a YouTube video translated ahead of the picture, so that caption and voice start with the speaker.
+
+A job reads the sound from where the viewer is, faster than it is played, and stops AHEAD seconds further on.
+Nothing beyond that is computed: a viewer who jumps costs nothing for what they skipped. All model work goes
+through Worker.background, so live captions always come first."""
+from __future__ import annotations
+
+import asyncio
+import bisect
+import io
+import json
+import os
+import re
+import shutil
+import time
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import numpy as np
+
+from .captions import MERGE_GAP, _END, join, split_tail
+from .engine import LANGUAGES, looks_hallucinated
+from .taiwan import RejectedText
+from .vad import RATE, Segmenter, Tuning
+
+AHEAD, VOICE_AHEAD = 30.0, 25.0      # seconds prepared in front of the viewer
+READY = 6.0                          # this much translated, and playback may begin
+READ = 2.0                           # seconds of sound per step
+LONGEST = 14.0                       # an unfinished sentence is not held any longer
+MAX_RATE = 1.22                      # a translation longer than its original is spoken this much faster at most
+CONTEXT = 3
+VOICE_RATE = 24000
+TUNING = Tuning(end_silence=0.32, soft_cap=6.0, hard_cap=10.0, soft_gap=0.2)     # there is time for whole sentences
+WATCHING, GUEST_IDLE, PREFETCH = 15.0, 180.0, 120.0
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com",
+         "www.youtube-nocookie.com"}
+
+
+class TheaterError(Exception):
+    """str(exc) is a code for the client."""
+
+
+def video_id(text: str) -> str | None:
+    """From whatever the share sheet gives, which may be a sentence with a link in it. Only the id is kept, so
+    nothing a client sends ever becomes an address or an argument."""
+    for word in re.findall(r"(?:https?://)?[\w.-]+\.(?:com|be)/[^\s<>\"']*", text[:4096]):
+        u = urlsplit(word if "://" in word else "https://" + word)
+        host, parts = (u.hostname or "").lower(), [p for p in u.path.split("/") if p]
+        found = ""
+        if host == "youtu.be" and parts:
+            found = parts[0]
+        elif host in HOSTS and parts:
+            found = (parse_qs(u.query).get("v") or [""])[0] if parts[0] == "watch" else \
+                parts[1] if parts[0] in ("shorts", "live", "embed", "v") and len(parts) > 1 else ""
+        if VIDEO_ID.fullmatch(found):
+            return found
+    return None
+
+
+# -- what has been prepared ---------------------------------------------------
+@dataclass(slots=True)
+class Cue:
+    id: int
+    start: float
+    end: float
+    src: str
+    zh: str
+    rev: int
+    seconds: float = 0.0         # length of its voice before fitting; 0: none
+    tries: int = 0
+
+
+class Timeline:
+    """Cues in order of time, and which parts of the video have been read. Times are seconds of the video."""
+
+    def __init__(self):
+        self.cues: list[Cue] = []
+        self.covered: list[tuple[float, float]] = []
+        self.rev = 0
+
+    def cover(self, a: float, b: float) -> None:
+        if b <= a:
+            return
+        out = []
+        for x, y in self.covered:
+            if y < a - 0.01 or x > b + 0.01:
+                out.append((x, y))
+            else:
+                a, b = min(a, x), max(b, y)
+        self.covered = sorted([*out, (a, b)])
+
+    def gap(self, t: float) -> float:
+        """The first moment from `t` on that has not been read."""
+        for a, b in self.covered:
+            if a <= t + 0.01 and t < b:
+                return b
+        return t
+
+    def limit(self, t: float) -> float:
+        """Where the next part begins that has been read already."""
+        return min((a for a, _ in self.covered if a > t + 0.01), default=float("inf"))
+
+    def add(self, start: float, end: float, src: str, zh: str) -> Cue:
+        self.rev += 1
+        c = Cue(self.rev, round(start, 3), round(max(end, start + 0.4), 3), src, zh, self.rev)
+        bisect.insort(self.cues, c, key=lambda x: x.start)
+        return c
+
+    def voiced(self, c: Cue, seconds: float) -> None:
+        self.rev += 1
+        c.seconds, c.rev = seconds, self.rev
+
+    def by_id(self, id: int) -> Cue | None:
+        return next((c for c in self.cues if c.id == id), None)
+
+    def rate(self, c: Cue) -> float:
+        """How much faster this voice is played so that it is over when the next one begins."""
+        i = self.cues.index(c)
+        room = (self.cues[i + 1].start if i + 1 < len(self.cues) else float("inf")) - c.start
+        return round(min(MAX_RATE, max(1.0, c.seconds / max(room, 0.1))), 3)
+
+    def payload(self, c: Cue) -> dict:
+        return {"id": c.id, "start": c.start, "end": c.end, "src": c.src, "zh": c.zh, "voice": c.seconds > 0}
+
+    def since(self, rev: int, limit: int = 300) -> tuple[list[dict], int]:
+        new = sorted((c for c in self.cues if c.rev > rev), key=lambda c: c.rev)[:limit]
+        return [self.payload(c) for c in new], (new[-1].rev if new else rev)
+
+    def vtt(self) -> str:
+        def at(t: float) -> str:
+            ms = round(t * 1000)
+            return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+
+        def safe(s: str) -> str:
+            return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", " ")
+        return "WEBVTT\n\n" + "".join(f"{c.id}\n{at(c.start)} --> {at(c.end)}\n{safe(c.zh)}\n{safe(c.src)}\n\n" for c in self.cues)
+
+
+def sentences(text: str, source: str) -> list[str]:
+    """Whole sentences, very short ones together with the next."""
+    least, out, at = (8 if source in ("ja", "zh", "ko") else 24), [], 0
+    for m in _END.finditer(text):
+        if m.end() - at >= least:
+            out.append(text[at:m.end()].strip())
+            at = m.end()
+    if rest := text[at:].strip():
+        if out and len(rest) < least:
+            out[-1] = f"{out[-1]}{'' if source in ('ja', 'zh') else ' '}{rest}"
+        else:
+            out.append(rest)
+    return out
+
+
+def spread(parts: list[str], start: float, end: float) -> list[tuple[float, float]]:
+    """When each part was said, by its share of the letters."""
+    total, at, out = sum(map(len, parts)) or 1, start, []
+    for p in parts:
+        to = at + (end - start) * len(p) / total
+        out.append((at, to))
+        at = to
+    return out
+
+
+# -- where picture and sound come from ----------------------------------------
+def find_tool(name: str, root: Path) -> str | None:
+    for folder in (root / ".venv/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+        if os.access(folder / name, os.X_OK):
+            return str(folder / name)
+    return shutil.which(name)
+
+
+def missing_tools(root: Path) -> list[str]:
+    return [t for t in ("yt-dlp", "ffmpeg") if not find_tool(t, root)]
+
+
+async def run(*args: str, timeout: float, data: bytes | None = None) -> tuple[int, bytes, bytes]:
+    env = {"HOME": os.environ.get("HOME", "/"), "LANG": "en_US.UTF-8",
+           "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}      # yt-dlp looks for its JavaScript runtime
+    p = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
+                                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+    try:
+        out, err = await asyncio.wait_for(p.communicate(data), timeout)
+        return p.returncode, out, err
+    finally:
+        if p.returncode is None:                 # timed out or cancelled
+            p.kill()
+            await p.wait()
+
+
+def google_video(url: str) -> bool:
+    u = urlsplit(url)
+    return u.scheme == "https" and (u.hostname or "").endswith(".googlevideo.com")
+
+
+def choose(info: dict, height: int) -> tuple[dict | None, dict | None]:
+    """(picture with sound in one file, original sound alone). YouTube also offers machine-dubbed tracks;
+    `language_preference` marks the original."""
+    ok = [f for f in info.get("formats") or [] if f.get("protocol") == "https" and google_video(f.get("url") or "")
+          and not str(f.get("format_id")).endswith("-drc")]          # the same with its loudness evened out
+    first = lambda f: f.get("language_preference") or -1                                     # noqa: E731
+    both = [f for f in ok if (f.get("vcodec") or "").startswith("avc1") and (f.get("acodec") or "none") != "none"
+            and (f.get("height") or 0) <= height]
+    sound = [f for f in ok if (f.get("vcodec") or "none") == "none" and (f.get("acodec") or "").startswith("mp4a")]
+    return (max(both, key=lambda f: (first(f), f.get("height") or 0), default=None),
+            max(sound, key=lambda f: (first(f), f.get("abr") or 0), default=None))
+
+
+class YouTube:
+    """One video. A small file that can be played at once comes first; the sharper one is fetched meanwhile."""
+
+    def __init__(self, id: str, folder: Path, root: Path, height: int = 1080):
+        self.id, self.folder, self.root, self.height = id, folder, root, height
+        self.title, self.duration, self.language = "", 0.0, None
+        self.direct: dict | None = None
+        self.sound: dict | None = None
+        self.file: Path | None = None
+
+    async def resolve(self) -> None:
+        if gone := missing_tools(self.root):
+            raise TheaterError("missing_" + gone[0].replace("-", "_"))
+        try:
+            code, out, err = await run(find_tool("yt-dlp", self.root), "-J", "--no-playlist", "--no-warnings", "--",
+                                       f"https://www.youtube.com/watch?v={self.id}", timeout=60)
+        except asyncio.TimeoutError:
+            raise TheaterError("youtube_timeout") from None
+        if code:
+            text = err.decode(errors="replace").lower()
+            raise TheaterError("youtube_signin" if "sign in" in text or "bot" in text
+                               else "youtube_unavailable" if "unavailable" in text or "private" in text else "youtube_failed")
+        info = json.loads(out)
+        if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+            raise TheaterError("live_not_supported")
+        self.title, self.duration = str(info.get("title") or "")[:200], float(info.get("duration") or 0)
+        language = str(info.get("language") or "").split("-")[0]
+        self.language = language if language in LANGUAGES else None
+        self.direct, self.sound = choose(info, 720)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "info.json").write_bytes(out)
+
+    async def fetch(self) -> None:
+        """The sharp version, as one file that can be played from anywhere."""
+        out = self.folder / "video.mp4"
+        code, _, _ = await run(
+            find_tool("yt-dlp", self.root), "--load-info-json", str(self.folder / "info.json"), "--no-warnings", "--no-playlist",
+            "-f", f"bv*[vcodec^=avc1][height<={self.height}]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4",
+            "--ffmpeg-location", find_tool("ffmpeg", self.root), "--ppa", "Merger+ffmpeg_o:-movflags +faststart",
+            "--max-filesize", "4G", "-o", str(out), timeout=3600)
+        if code == 0 and out.exists():
+            self.file = out
+
+    @property
+    def playable(self) -> bool:
+        return bool(self.file or self.direct)
+
+    async def open(self, start: float) -> "Decoder":
+        source = str(self.file) if self.file else (self.sound or self.direct or {}).get("url")
+        if not source:
+            raise TheaterError("not_ready")
+        return await Decoder.start(find_tool("ffmpeg", self.root), source, start)
+
+
+class Decoder:
+    """16 kHz mono sound of the video from one moment on."""
+
+    def __init__(self, process):
+        self.process = process
+
+    @classmethod
+    async def start(cls, ffmpeg: str, source: str, at: float) -> "Decoder":
+        network = ["-reconnect", "1", "-reconnect_delay_max", "3", "-rw_timeout", "15000000"] if source.startswith("https:") else []
+        return cls(await asyncio.create_subprocess_exec(
+            ffmpeg, "-nostdin", "-loglevel", "error", *network, "-ss", f"{at:.3f}", "-i", source, "-vn", "-ac", "1",
+            "-ar", str(RATE), "-f", "s16le", "pipe:1", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, limit=1 << 18))
+
+    async def read(self, seconds: float) -> np.ndarray:
+        """Shorter than asked for only at the end."""
+        try:
+            data = await asyncio.wait_for(self.process.stdout.readexactly(int(seconds * RATE) * 2), 30)
+        except asyncio.IncompleteReadError as end:
+            data = end.partial
+        return np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(np.float32) / 32768
+
+    async def close(self) -> None:
+        if self.process.returncode is None:
+            self.process.kill()
+            await self.process.wait()
+
+
+# -- one viewer's video -------------------------------------------------------
+@dataclass
+class Tail:
+    text: str
+    start: float
+    end: float
+
+
+class Run:
+    """Reading on from one position without a break."""
+
+    def __init__(self, begin: float, segmenter: Segmenter):
+        self.begin = self.done = begin
+        self.segmenter, self.tail, self.context, self.decoder = segmenter, None, [], None
+
+
+@dataclass
+class Job:
+    worker: object
+    media: YouTube
+    id: str
+    owner: str                       # who may see it
+    invite: str                      # who is charged
+    guest: bool
+    source: str = "auto"
+    voice: str = "taiwan_f"
+    charge: object = lambda seconds: True
+    clock: object = time.monotonic
+    timeline: Timeline = field(default_factory=Timeline)
+    position: float = 0.0
+    playing: bool = False
+    state: str = "resolving"         # resolving, preparing, ready, error
+    error: str = ""
+
+    def __post_init__(self):
+        now = self.clock()
+        self.created = self.synced = self.played = now
+        self.audio: dict[int, bytes] = {}
+        self.language = None if self.source == "auto" else self.source
+        self.heard: list[str] = []
+        self.wake = asyncio.Event()
+        self.tasks: list[asyncio.Task] = []
+
+    # -- life ---------------------------------------------------------------
+    def start(self) -> None:
+        self.tasks.append(asyncio.create_task(self._guarded(self._main())))
+
+    async def _guarded(self, work) -> None:
+        try:
+            await work
+        except asyncio.CancelledError:
+            raise
+        except TheaterError as exc:
+            self.fail(str(exc))
+        except Exception as exc:                 # noqa: BLE001 - this video failed, nothing else
+            self.worker.count("theater_errors")
+            self.fail("failed_" + type(exc).__name__)
+
+    async def _warm(self) -> None:
+        """Loads the voice while YouTube is still being asked."""
+        if not self.voice_note:
+            try:
+                await self.worker.background((x for x in ()), self.guest, self.voice)
+            except Exception:                    # noqa: BLE001 - the first sentence tries again and reports it
+                pass
+
+    async def _main(self) -> None:
+        self.tasks.append(asyncio.create_task(self._warm()))
+        await self.media.resolve()
+        self.language = self.language or self.media.language
+        self.state = "preparing"
+        fetch = asyncio.create_task(self._fetch())
+        self.tasks.append(fetch)
+        if not self.media.sound and not self.media.direct:       # nothing to begin with until the file is here
+            await fetch
+        self.tasks.append(asyncio.create_task(self._guarded(self._speak())))
+        await self._read()
+
+    async def _fetch(self) -> None:
+        try:
+            await self.media.fetch()
+        except (OSError, asyncio.TimeoutError):
+            pass
+        if not self.media.playable:
+            self.fail("video_unavailable")
+
+    def fail(self, code: str) -> None:
+        self.state, self.error = "error", code
+
+    async def close(self) -> None:
+        for t in self.tasks:
+            t.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        shutil.rmtree(self.media.folder, ignore_errors=True)
+
+    def sync(self, position: float, playing: bool) -> None:
+        """The page reports once a second, and at once after a jump."""
+        self.synced = self.clock()
+        if playing:
+            self.played = self.synced
+        self.position, self.playing = min(max(0.0, position), self.media.duration or position), playing
+        self.wake.set()
+
+    @property
+    def open(self) -> bool:
+        """Is anybody there? A video sent from the phone is prepared for two minutes before it is opened."""
+        now = self.clock()
+        if self.state == "error":
+            return False
+        if self.guest and now - self.played > GUEST_IDLE:
+            return False
+        return now - self.synced < 2 * WATCHING or now - self.created < PREFETCH
+
+    @property
+    def watched(self) -> bool:
+        return self.playing and self.clock() - self.synced < WATCHING and self.state != "error"
+
+    # -- progress -----------------------------------------------------------
+    @property
+    def ready_until(self) -> float:
+        return self.timeline.gap(self.position)
+
+    def _enough(self) -> bool:
+        end = self.media.duration or float("inf")
+        if not self.media.playable or self.ready_until < min(self.position + READY, end - 0.5):
+            return False
+        first = next((c for c in self.timeline.cues if c.end > self.position), None)
+        return self.voice_note != "" or first is None or first.seconds > 0 or first.tries > 2 or first.start > self.position + READY
+
+    @property
+    def voice_note(self) -> str:
+        """Why there is no voice at the moment; empty if there is."""
+        if self.voice == "off":
+            return "off"
+        if self.language == "zh":
+            return "same_language"
+        if self.guest and self.worker.owner_active():
+            return "owner_active"
+        if self.worker.scheduler.live_voice() not in (None, self.voice):
+            return "live_session"
+        return self.worker.suspended[self.voice] or ""
+
+    def status(self, since: int = 0) -> dict:
+        if self.state == "preparing" and self._enough():
+            self.state = "ready"
+        cues, rev = self.timeline.since(since)
+        return {"id": self.id, "video_id": self.media.id, "state": self.state, "error": self.error, "title": self.media.title,
+                "duration": self.media.duration, "language": self.language, "voice": self.voice, "voice_note": self.voice_note,
+                "ready_until": round(self.ready_until, 2), "cues": cues, "rev": rev,
+                "video": [q for q, there in (("hd", self.media.file), ("sd", self.media.direct)) if there]}
+
+    async def _pause(self, seconds: float = 1.0) -> None:
+        self.wake.clear()
+        try:
+            await asyncio.wait_for(self.wake.wait(), seconds)
+        except asyncio.TimeoutError:
+            pass
+
+    # -- captions -----------------------------------------------------------
+    async def _read(self) -> None:
+        run = None
+        try:
+            while True:
+                at, end = self.timeline.gap(self.position), self.media.duration or float("inf")
+                if not self.open or at >= min(end - 0.05, self.position + AHEAD):
+                    await self._pause()
+                    continue
+                if run is None or abs(run.done - at) > 0.02:     # the viewer jumped
+                    if run:
+                        await run.decoder.close()
+                    run = Run(at, Segmenter(self.worker.vad.stream(), TUNING))
+                    run.decoder = await self.media.open(at)
+                if await self._advance(run):
+                    await run.decoder.close()
+                    run = None
+        finally:
+            if run and run.decoder:
+                await run.decoder.close()
+
+    async def _advance(self, run: Run) -> bool:
+        """One step. True when there is nothing more to read here."""
+        pcm = await run.decoder.read(READ)
+        last, limit = len(pcm) < int(READ * RATE), self.timeline.limit(run.done)
+        if last and not len(pcm) and run.segmenter.position == 0 and run.begin < (self.media.duration or 0) - 3:
+            raise TheaterError("audio_unavailable")
+        spans = run.segmenter.push(np.concatenate([pcm, np.zeros(RATE, np.float32)]) if last else pcm)
+        for span in spans:
+            start, stop = run.begin + span.start / RATE, run.begin + span.end / RATE
+            if start >= limit - 0.1:
+                last = True
+                break
+            if not self.charge(span.voiced):
+                raise TheaterError("quota")
+            text, detected = await self._recognize(span.pcm)
+            if any(c.isalnum() for c in text) and not looks_hallucinated(text, len(span.pcm) / RATE):
+                await self._understood(run, text, self._language(detected, span.voiced), start, stop, span.forced)
+        seg = run.segmenter
+        if run.tail and (last or (not seg.open and run.begin + seg.position / RATE - run.tail.end > MERGE_GAP)):
+            await self._flush(run)
+        if last:
+            done = min(limit, self.media.duration or run.begin + seg.position / RATE)
+        else:
+            done = run.begin + (seg.origin if seg.open else max(0, seg.position - RATE // 2)) / RATE
+            if run.tail:
+                done = min(done, run.tail.start)
+        self.timeline.cover(run.begin, max(done, run.done))
+        run.done = self.timeline.gap(run.begin)
+        return last or run.done >= limit
+
+    async def _recognize(self, pcm: np.ndarray) -> tuple[str, str | None]:
+        def steps():
+            return self.worker.engine.recognize(pcm, self.language or "auto")
+            yield
+        return await self._compute(steps)
+
+    async def _compute(self, steps):
+        while True:                              # None: no memory for it right now
+            if (result := await self.worker.background(steps(), self.guest)) is not None:
+                return result
+            await asyncio.sleep(1)
+
+    def _language(self, detected: str | None, seconds: float) -> str:
+        """Three clips that agree settle it; a wrong guess on one short clip does not."""
+        if self.language:
+            return self.language
+        if detected and seconds > 1:
+            self.heard.append(detected)
+            if self.heard[-3:] == [detected] * 3:
+                self.language = detected
+        return detected or (self.heard[-1] if self.heard else "en")
+
+    async def _understood(self, run: Run, text: str, source: str, start: float, end: float, forced: bool) -> None:
+        if run.tail and start - run.tail.end < MERGE_GAP and end - run.tail.start < LONGEST:
+            text, start = join(run.tail.text, text, source), run.tail.start
+            run.tail = None
+        elif run.tail:
+            await self._flush(run)
+        done, rest = split_tail(text, source, forced)
+        parts = sentences(done, source)
+        times = spread(parts + [rest] * bool(rest), start, end)
+        for part, (a, b) in zip(parts, times):
+            await self._translate(run, part, source, a, b)
+        if rest:
+            run.tail = Tail(rest, *times[-1])
+            if end - run.tail.start >= LONGEST:
+                await self._flush(run)
+
+    async def _flush(self, run: Run) -> None:
+        t, run.tail = run.tail, None
+        await self._translate(run, t.text, self._language(None, 0), t.start, t.end)
+
+    async def _translate(self, run: Run, text: str, source: str, start: float, end: float) -> None:
+        context = tuple(run.context)
+
+        def steps():
+            try:
+                return self.worker.engine.translate(text, source, context, self.id)
+            except RejectedText:
+                return ""
+            yield
+        zh = await self._compute(steps)
+        if zh:
+            self.timeline.add(start, end, text, zh)
+            run.context = [*run.context, (text, zh)][-CONTEXT:]
+
+    # -- voice --------------------------------------------------------------
+    def _next_silent(self) -> Cue | None:
+        for c in self.timeline.cues:
+            if c.start > self.position + VOICE_AHEAD:
+                return None
+            if c.end > self.position and not c.seconds and c.tries < 3:
+                near = c.start < self.position + READY
+                return c if near or self.ready_until > self.position + READY else None      # captions first
+        return None
+
+    async def _speak(self) -> None:
+        while True:
+            cue = self._next_silent() if self.open and not self.voice_note else None
+            if cue is None:
+                await self._pause(0.3)
+                continue
+
+            def steps(text=cue.zh):
+                parts = []
+                for sound in self.worker.engine.speak(text):
+                    parts.append(sound)
+                    yield
+                return b"".join(parts)
+            try:
+                pcm = await self.worker.background(steps(), self.guest, self.voice)
+            except Exception:                    # noqa: BLE001 - this sentence stays a caption
+                self.worker.count("theater_voice_errors")
+                pcm = b""
+            if pcm is None:                      # a live voice was using the model
+                await asyncio.sleep(0.5)
+            elif pcm:
+                self.audio[cue.id] = pcm
+                self.timeline.voiced(cue, len(pcm) / 2 / VOICE_RATE)
+            else:
+                cue.tries += 1
+
+    async def sound(self, id: int, speed: float) -> bytes | None:
+        """The voice of one cue as WAV, fitted to its place and to the speed of the video. The pitch stays."""
+        cue, pcm = self.timeline.by_id(id), self.audio.get(id)
+        if cue is None or pcm is None:
+            return None
+        rate = self.timeline.rate(cue) * speed
+        if abs(rate - 1) > 0.01:
+            code, out, _ = await run(find_tool("ffmpeg", self.media.root) or "ffmpeg", "-nostdin", "-loglevel", "error",
+                                     "-f", "s16le", "-ar", str(VOICE_RATE), "-ac", "1", "-i", "pipe:0", "-af", f"atempo={rate:.3f}",
+                                     "-f", "s16le", "pipe:1", timeout=10, data=pcm)
+            pcm = out if code == 0 and out else pcm
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(VOICE_RATE)
+            w.writeframes(pcm)
+        return buffer.getvalue()

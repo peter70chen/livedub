@@ -102,6 +102,7 @@ def main() -> None:
     ap.add_argument("--root", type=Path, required=True)
     ap.add_argument("--lan", action="append", help="home network, e.g. 192.168.1.0/24 (default: the current ones)")
     ap.add_argument("--tailscale-host", help="this Mac's Tailscale address (default: asked from Tailscale)")
+    ap.add_argument("--gateway", action="store_true", help="open the local port for invited friends and the theater")
     a = ap.parse_args()
     root = a.root.resolve()
     run = root / "run"
@@ -119,6 +120,8 @@ def main() -> None:
         taken = listening_ports()
         config["ws_port"] = pick_port(taken)
         config["admin_port"] = pick_port(taken | {config["ws_port"]})
+    if a.gateway and "gateway_port" not in config:
+        config["gateway_port"] = pick_port(listening_ports() | {config["ws_port"], config["admin_port"]})
     write_private(path, json.dumps(config, indent=1).encode())
     if not (run / "admin.token").exists():
         write_private(run / "admin.token", secrets.token_hex(32).encode())

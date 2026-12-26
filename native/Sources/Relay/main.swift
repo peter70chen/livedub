@@ -17,6 +17,7 @@ let root = URL(filePath: args[flag + 1])
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var server: Server!
     var item: NSStatusItem!
+    let desk = InviteDesk(root: root)
 
     func applicationDidFinishLaunching(_: Notification) {
         do {
@@ -58,6 +59,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let list = menu.addItem(withTitle: "已配對裝置（\(devices.count)）", action: nil, keyEquivalent: "")
         if !devices.isEmpty { list.submenu = sub }
+        guard desk.isOpen else { return }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "新增朋友邀請碼…", action: #selector(invite), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "新增我的 iPhone…", action: #selector(inviteMyself), keyEquivalent: "").target = self
+        let invites = desk.list().filter { $0["state"] as? String != "revoked" }, ended = NSMenu()
+        for v in invites {
+            let who = [v["note"], v["device"], v["code"]].compactMap { $0 as? String }.first { !$0.isEmpty } ?? "?"
+            let i = ended.addItem(withTitle: "停用「\(who)」…", action: #selector(endInvite(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = v["id"]
+        }
+        let all = menu.addItem(withTitle: "邀請碼（\(invites.count)）", action: nil, keyEquivalent: "")
+        if !invites.isEmpty { all.submenu = ended }
+    }
+
+    @objc func invite() {
+        let a = NSAlert(), note = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        a.messageText = "新增朋友邀請碼"
+        a.informativeText = "7 天內有效，只能給一台裝置使用，每天 120 分鐘。"
+        note.placeholderString = "備註，例如朋友的稱呼（可不填）"
+        a.accessoryView = note
+        a.addButton(withTitle: "產生並複製")
+        a.addButton(withTitle: "取消")
+        a.window.initialFirstResponder = note
+        NSApp.activate()
+        if a.runModal() == .alertFirstButtonReturn { show(desk.create(note: note.stringValue, owner: false)) }
+    }
+
+    @objc func inviteMyself() { show(desk.create(note: "我的 iPhone", owner: true)) }
+
+    private func show(_ made: [String: Any]?) {
+        let a = NSAlert()
+        if let made, let share = made["share"] as? String {
+            let theater = made["theater"] as? String ?? "", owner = made["tier"] as? String == "owner"
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(share, forType: .string)
+            a.messageText = share
+            a.informativeText = "已複製。" + (owner ? "30 分鐘內在 iPhone 打開劇院網址並輸入。" : "傳給朋友後，打開 LiveDub 就能一鍵連線。")
+                + (theater.isEmpty ? "\n尚未設定對外網址，請先執行 ytt tunnel。" : "\n劇院網址：\(theater)")
+        } else { a.messageText = "無法產生邀請碼，請確認翻譯服務是否運作中" }
+        NSApp.activate()
+        a.runModal()
+    }
+
+    @objc func endInvite(_ sender: NSMenuItem) {
+        let a = NSAlert()
+        a.messageText = "要停用這組邀請碼嗎？"
+        a.informativeText = "對方會立刻中斷連線，需要新的邀請碼才能再使用。"
+        a.addButton(withTitle: "停用")
+        a.addButton(withTitle: "取消")
+        NSApp.activate()
+        if a.runModal() == .alertFirstButtonReturn { _ = desk.revoke(sender.representedObject as! String) }
     }
 
     @objc func pair() {

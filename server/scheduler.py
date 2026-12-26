@@ -49,6 +49,7 @@ class Lane:
     voice: str | None = None
     heard: float = 0.0               # when it joined or last had something to caption
     draining: bool = False           # voice is ending: the current sentence is still finished
+    priority: int = 0                # 0: the owner, always served first; 1: a guest
     cost: deque = field(default_factory=lambda: deque(maxlen=50))
     length: deque = field(default_factory=lambda: deque(maxlen=50))
 
@@ -71,6 +72,7 @@ class Scheduler:
         self.control: deque = deque()        # model loading etc., always first
         self.rtf = {k: deque(maxlen=50) for k in PRIOR_RTF}
         self._busy: deque[tuple[float, float]] = deque()
+        self.background: deque = deque()     # reading ahead for the theater: whenever nothing live is waiting
         self.stopped = False
         self.frozen = False                  # overloaded: no new voice
 
@@ -193,6 +195,20 @@ class Scheduler:
             self.control.append(fn)
             self.cond.notify()
 
+    def put_background(self, job, again: bool = False) -> None:
+        """`job.priority` as in Lane. `again`: it has more steps and keeps its place."""
+        with self.cond:
+            if again:
+                self.background.appendleft(job)
+            else:
+                self.background.append(job)
+            self.cond.notify()
+
+    def live_voice(self) -> str | None:
+        """The voice a live session is using. The theater must not replace that model."""
+        with self.cond:
+            return next((l.voice for l in self.lanes if l.voice), None)
+
     def add_generated(self, lane: Lane, job, seconds: float) -> bool:
         """False if the job was cancelled while the chunk was being produced."""
         with self.cond:
@@ -233,7 +249,7 @@ class Scheduler:
             return bool(self.control or any(l.captions or l.early for l in self.lanes))
 
     def _rotate(self, order: list[Lane], ready) -> Lane | None:
-        for lane in order:
+        for lane in sorted(order, key=lambda l: l.priority):      # stable: turns are taken within a priority
             if ready(lane):
                 order.remove(lane)
                 order.append(lane)
@@ -245,7 +261,7 @@ class Scheduler:
             return ("control", None, self.control.popleft())
         if lane := self._rotate(self.lanes, lambda l: l.captions):
             return ("caption", lane, lane.captions.popleft())
-        if lane := next((l for l in self.lanes if l.early), None):
+        if lane := next((l for l in sorted(self.lanes, key=lambda l: l.priority) if l.early), None):
             job, lane.early = lane.early, None
             return ("early", lane, job)
         if lane := next((l for l in self.lanes if l.preparation), None):
@@ -258,6 +274,10 @@ class Scheduler:
         if lane := self._rotate(self.lanes, lambda l: l.partial):
             job, lane.partial = lane.partial, None
             return ("partial", lane, job)
+        if self.background:
+            job = min(self.background, key=lambda j: j.priority)     # the first of the most important ones
+            self.background.remove(job)
+            return ("background", None, job)
         return None
 
     def next(self, timeout: float = 1.0):

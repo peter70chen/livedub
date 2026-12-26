@@ -9,7 +9,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer
 cd "$here/native"
 swift build -c release 2>&1 | grep -E "error|Compiling|Build|warning: unre" | tail -20
 bin=$(swift build -c release --show-bin-path); [ -x "$bin/Relay" ] && [ -x "$bin/LiveDub" ]
-bundle() { # app path, binary, Info.plist, bundle id
+bundle() { # app path, binary, Info.plist, bundle id [entitlements]
   local app=$1 stage; stage=$(mktemp -d "$ROOT/run/bundle.XXXXXX")
   mkdir -p "$stage/a.app/Contents/MacOS" "$stage/a.app/Contents/Resources"
   cp "$bin/$2" "$stage/a.app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$3")"
@@ -17,7 +17,7 @@ bundle() { # app path, binary, Info.plist, bundle id
   [ -f "$here/deploy/AppIcon.icns" ] && cp "$here/deploy/AppIcon.icns" "$stage/a.app/Contents/Resources/"
   plutil -lint "$stage/a.app/Contents/Info.plist" >/dev/null
   xattr -cr "$stage/a.app"
-  codesign --force --options runtime --timestamp=none --sign "$id" "$stage/a.app"
+  codesign --force --options runtime --timestamp=none ${5:+--entitlements "$5"} --sign "$id" "$stage/a.app"
   codesign --verify --deep --strict "$stage/a.app"
   mkdir -p "$(dirname "$app")"
   if [ -e "$app" ]; then rm -rf "$app.previous"; mv "$app" "$app.previous"; fi
@@ -35,8 +35,8 @@ fi
 if [ "$what" != server ]; then
   c="$ROOT/run/client.json"; tmp=$(mktemp "$ROOT/run/info.XXXXXX")
   sed -e "s/__KEY_HASH__/$(plutil -extract key_hash raw -o - "$c")/" -e "s/__WS_PORT__/$(plutil -extract ws_port raw -o - "$c")/" \
-      -e "s/__TS_HOST__/$(plutil -extract tailscale_host raw -o - "$c")/" "$here/deploy/Client-Info.plist" > "$tmp"
-  bundle "$ROOT/artifacts/LiveDub.app" LiveDub "$tmp" "$client_id"; rm "$tmp"
+      -e "s/__TS_HOST__/$(plutil -extract tailscale_host raw -o - "$c")/" -e "s|__PUBLIC_URL__|$(id_of public_url '')|" "$here/deploy/Client-Info.plist" > "$tmp"
+  bundle "$ROOT/artifacts/LiveDub.app" LiveDub "$tmp" "$client_id" "$here/deploy/Client.entitlements"; rm "$tmp"
   mkdir -p "$ROOT/bin"; cp "$bin/yttprobe" "$ROOT/bin/yttprobe.new"
   codesign --force --sign "$id" "$ROOT/bin/yttprobe.new" 2>/dev/null
   mv -f "$ROOT/bin/yttprobe.new" "$ROOT/bin/yttprobe"

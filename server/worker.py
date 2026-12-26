@@ -32,6 +32,7 @@ HEAVY = ("taiwan_f", "taiwan_m", "qwen")         # 3 GiB on the GPU; suspended e
 LIGHT = ("meijia", "kokoro")
 SHOW_EVERY = 4               # characters between two updates of a caption that is being translated
 UNLOAD_VOICE_AFTER, UNLOAD_ALL_AFTER = 300.0, 900.0
+MAX_GUEST_CONCURRENT_STREAMS = 1                 # service.json: max_guest_streams
 
 
 def log(code: str, **fields) -> None:
@@ -50,6 +51,14 @@ def common_prefix(a: str, b: str, spaced: bool) -> str:
     while n < min(len(a), len(b)) and a[n] == b[n]:
         n += 1
     return b[:n].rstrip("。、！？") if n >= 5 else ""
+
+
+class Background:
+    """Work for the theater. `steps` is a generator that runs on the MLX thread; live work goes in between
+    its steps. The awaited result is what it returns, or None if it was called off."""
+
+    def __init__(self, steps, priority: int, voice: str | None, done):
+        self.steps, self.priority, self.voice, self.done = steps, priority, voice, done
 
 
 class Worker:
@@ -76,6 +85,9 @@ class Worker:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.thread = threading.Thread(target=self._mlx_main, name="mlx", daemon=True)
         self.heartbeat = clock()
+        self.max_guests = MAX_GUEST_CONCURRENT_STREAMS
+        self.gateway = None                      # server.gateway, if this server has one
+        self._aloud: Background | None = None    # the theater sentence the voice model is in the middle of
 
     # -- host interface used by Session ------------------------------------
     @staticmethod
@@ -88,8 +100,50 @@ class Worker:
     def send_json(self, conn: int, message: dict) -> None:
         self._send(conn, wire.JSON, json.dumps(message, ensure_ascii=False).encode())
 
+    def charge(self, s: Session, seconds: float) -> bool:
+        """False: this guest has used up today's minutes, and the session is over."""
+        if not s.guest or self.gateway is None or self.gateway.charge(s.info.get("invite"), seconds):
+            return True
+        self.count("quota_exceeded")
+        self.loop.call_soon(self.close, s, "quota")          # not while the caller is still working with it
+        return False
+
+    def owner_active(self) -> bool:
+        return any(not s.guest for s in self.active) or bool(self.gateway and self.gateway.watching(guest=False))
+
+    def guests(self, but: object = None) -> int:
+        return (sum(s.guest and s is not but for s in self.active)
+                + (self.gateway.watching(guest=True, but=but) if self.gateway else 0))
+
+    def preempt_guests(self) -> None:
+        """Priority 0: while the owner is watching, guests get captions only."""
+        for s in list(self.active):
+            if s.guest and s.voice != "off":
+                self.count("guest_preempted")
+                if s.state == "ready":
+                    s.cut_voice("owner_active")
+                else:
+                    s.refused_voice, s.mode, s.voice, s.lane.voice = "owner_active", "captions", "off", None
+
+    def _refuse_guest(self, s: Session) -> dict | None:
+        busy = {"active": self.guests(s), "limit": self.max_guests}
+        if self.gateway and self.gateway.exhausted(s.info.get("invite")):
+            return {"reason": "quota", "retry_after_ms": 600000, **busy}
+        if busy["active"] >= self.max_guests:
+            return {"reason": "guest_capacity", "retry_after_ms": 15000, **busy}
+        return None
+
     def acquire(self, s: Session) -> dict | None:
         """Reserves a slot (and a voice if asked for). Returns busy details when refused."""
+        if s.guest:
+            if busy := self._refuse_guest(s):
+                self.count("busy_guest")
+                return busy
+        else:
+            self.preempt_guests()
+            if s not in self.active and len(self.active) >= MAX_SESSIONS:
+                if guest := next((g for g in self.active if g.guest), None):
+                    self.close(guest, "owner_active")
         if self.reading and self.reading.refuse:
             self.count("busy_memory")
             return {"reason": "memory", "active": len(self.active), "limit": MAX_SESSIONS, "retry_after_ms": 10000}
@@ -105,6 +159,8 @@ class Worker:
         s.lane.length.clear()
         self.scheduler.add(s.lane)
         s.refused_voice = None
+        if s.voice != "off" and s.guest and self.owner_active():
+            s.refused_voice, s.mode, s.voice = "owner_active", "captions", "off"
         if s.voice != "off":
             s.refused_voice = self.scheduler.admit_voice(s.voice, s.lane) or self._book_voice(s.voice)
             if s.refused_voice:
@@ -148,6 +204,7 @@ class Worker:
     def _load_voice(self, voice: str) -> None:
         if getattr(self.engine, "voice", None) == voice:
             return self.budget.done(voice)
+        self._hush()                             # its model is about to go
         if getattr(self.engine, "voice", None):
             self.engine.unload_voice()           # free the old one before measuring
         try:
@@ -253,6 +310,11 @@ class Worker:
             self.sessions[conn] = Session(self, conn, json.loads(body or b"{}"), self.clock)
             return
         s = self.sessions.get(conn)
+        if conn == 0 and kind == wire.JSON:      # from the relay itself
+            m = json.loads(body)
+            if self.gateway and m.get("type") == "devices":
+                self.gateway.store.keep_parents(set(m["ids"]))
+            return
         if s is None:
             return
         if kind == wire.CLOSE:
@@ -265,6 +327,8 @@ class Worker:
                 m = json.loads(body)
                 if not isinstance(m, dict):
                     raise ProtocolError("not_an_object")
+                if m.get("type") == "theater.link":  # works without a session
+                    return self._theater_link(s, m)
                 s.on_json(m)
             else:
                 s.on_frame(wire.decode(body, wire.UP))
@@ -275,6 +339,10 @@ class Worker:
             self.drop(s, code)
         if s.state in ("paused", "idle", "closed"):
             self.active.discard(s)
+
+    def _theater_link(self, s: Session, m: dict) -> None:
+        reply = self.gateway.link(s.info, str(m.get("url") or "")) if self.gateway else {"code": "theater_unavailable"}
+        self.send_json(s.conn, {"type": "theater.link", **reply})
 
     # -- event loop side of results ----------------------------------------
     def _post(self, fn, *args) -> None:
@@ -397,13 +465,15 @@ class Worker:
                     work = job = None
                     continue
                 self._work(kind, lane, job)
-                if kind not in ("partial", "ahead"):
+                if kind not in ("partial", "ahead", "background"):
                     self.scheduler.note_busy(self.clock() - t)
         except BaseException as exc:             # noqa: BLE001
             self.fatal = type(exc).__name__
             log("mlx_thread_died", error=self.fatal, detail=str(exc)[:200])
 
     def _work(self, kind: str, lane, job) -> None:
+        if kind == "background":
+            return self._do_background(lane, job)
         try:
             if self._fits(kind, job):
                 getattr(self, "_do_" + kind)(lane, job)
@@ -431,15 +501,71 @@ class Worker:
             return any(l.active is not None and l.active.chunks is not None for l in self.scheduler.lanes)
 
     def _tidy(self) -> None:
-        if self._drop_voice and not self._speaking():
+        if self._drop_voice and not self._speaking() and not self._aloud:
             self._drop_voice = False
             if getattr(self.engine, "voice", None):
                 self.engine.unload_voice()
 
+    # -- theater ------------------------------------------------------------
+    async def background(self, steps, guest: bool, voice: str | None = None):
+        """Runs `steps` on the MLX thread when nothing live needs it. `voice`: they need that voice loaded."""
+        future = self.loop.create_future()
+
+        def done(result, error=None):
+            if not future.done():
+                future.set_exception(error) if error else future.set_result(result)
+        self.scheduler.put_background(Background(steps, int(guest), voice, done))
+        return await future
+
+    def _do_background(self, _lane, job: Background) -> None:
+        self.used = self.clock()
+        try:
+            if not self._ready_for(job):
+                job.steps.close()
+                return self._post(job.done, None)
+            next(job.steps)
+        except StopIteration as end:
+            if self._aloud is job:
+                self._aloud = None
+            return self._post(job.done, end.value)
+        except Exception as exc:                 # noqa: BLE001 - reported to whoever is waiting
+            if self._aloud is job:
+                self._aloud = None
+            return self._post(job.done, None, exc)
+        self.scheduler.put_background(job, again=True)
+
+    def _ready_for(self, job: Background) -> bool:
+        self.load_captions()
+        if self._aloud is job:
+            self.voice_used = self.used
+            return True
+        if not self._fits("speech" if job.voice else "caption", job):
+            return False
+        if job.voice:
+            # The voice model does one sentence at a time, and a live session decides which model it is.
+            if self._speaking() or self._aloud or self.suspended[job.voice] or self.scheduler.live_voice() not in (None, job.voice):
+                return False
+            try:
+                self._load_voice(job.voice)
+            except OutOfBudget:
+                return False
+            self.voice_used, self._aloud = self.used, job
+        return True
+
+    def _hush(self) -> None:
+        """A live voice comes first. The theater asks for its sentence again later."""
+        if job := self._aloud:
+            self._aloud = None
+            with self.scheduler.cond:
+                if job in self.scheduler.background:
+                    self.scheduler.background.remove(job)
+            job.steps.close()
+            self._post(job.done, None)
+
     def _fits(self, kind: str, job) -> bool:
         """Room for this piece of work, after freeing what can be freed. A sentence already being
         spoken goes on; the voice model is given up as soon as it ends."""
-        if self.budget.fits(STEP[kind]) or (kind == "speech" and job.chunks is not None):
+        if self.budget.fits(STEP[kind]) or (kind == "speech" and getattr(job, "chunks", None) is not None):
             return True
         self.engine.trim()
         if self.budget.fits(STEP[kind]):
@@ -585,6 +711,7 @@ class Worker:
             # not part of it (B4); if this one turns out too late there, the client says so.
             if lane.key.lag(job.end_us) > DROP_AFTER:
                 return self._skip_speech(lane, job, "stale")
+            self._hush()
             try:
                 self._load_voice(lane.voice)
             except OutOfBudget:
@@ -690,7 +817,7 @@ class Worker:
             self.scheduler.put_control(self.engine.unload_voice)
 
     def _unload_all(self) -> None:
-        if not self.active:                      # someone may have started speaking since
+        if not self.active and self.clock() - self.used > UNLOAD_ALL_AFTER:      # someone may have started speaking since
             self.loaded = False
             self.engine.unload()
 
@@ -712,6 +839,8 @@ class Worker:
             "qwen_cpu": round(r.qwen_cpu, 3) if r else 0, "pressure": r.pressure if r else 1,
             "latency": {k: {"p50": pct(v, 50), "p95": pct(v, 95), "n": len(v)} for k, v in self.lat.items()},
             "counters": dict(self.counters),
+            "guests": self.guests(), "guest_limit": self.max_guests,
+            "gateway": self.gateway.health() if self.gateway else "off",
             "stalled_s": round(self.clock() - self.heartbeat, 1),
         }
 
@@ -742,11 +871,35 @@ class Pipe:
             self.size -= len(data)
 
 
+async def open_gateway(worker: Worker, root: Path) -> None:
+    """Only if service.json has a gateway_port. Captions at home never depend on it."""
+    path = root / "run/service.json"
+    config = json.loads(path.read_text()) if path.exists() else {}
+    if not config.get("gateway_port"):
+        return
+    try:
+        from .gateway import Gateway
+
+        gateway = Gateway(worker, root, config)
+        await gateway.start()
+        log("gateway_listening", port=config["gateway_port"])
+    except Exception as exc:                     # noqa: BLE001 - a missing package, a port in use
+        worker.gateway = None
+        log("gateway_unavailable", error=type(exc).__name__, detail=str(exc)[:200])
+
+
 async def serve(a, out_fd: int) -> int:
     guard = Guard()
     budget = Budget(guard.footprint)
-    worker = Worker(Engine(a.models, mt=a.mt), Silero(a.models / "vad/onnx/model.onnx"), Pipe(out_fd).send, guard,
-                    budget=budget)
+    pipe = Pipe(out_fd)
+
+    def deliver(conn: int, kind: int, body: bytes) -> None:
+        if worker.gateway and worker.gateway.owns(conn):
+            worker.gateway.deliver(conn, kind, body)
+        else:
+            pipe.send(conn, kind, body)
+
+    worker = Worker(Engine(a.models, mt=a.mt), Silero(a.models / "vad/onnx/model.onnx"), deliver, guard, budget=budget)
 
     def over_cap(footprint: int) -> None:
         log("over_memory_cap", footprint=footprint)
@@ -769,6 +922,7 @@ async def serve(a, out_fd: int) -> int:
             log("load_failed", error=worker.fatal, detail=str(exc)[:200])
 
     worker.scheduler.put_control(preload)
+    await open_gateway(worker, a.models.resolve().parent if a.root is None else a.root)
     reader = asyncio.StreamReader(limit=1 << 20)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
 
@@ -781,6 +935,8 @@ async def serve(a, out_fd: int) -> int:
             if n % 10 == 0:
                 worker.apply(await loop.run_in_executor(None, worker.guard.poll))
                 worker.slow_tick()
+                if worker.gateway:
+                    worker.gateway.tick()
                 worker.send_json(0, worker.stats())
                 if worker.fatal or worker.clock() - worker.heartbeat > 120:
                     log("exiting", reason=worker.fatal or "stalled")
@@ -804,6 +960,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="server.worker")
     ap.add_argument("--models", type=Path, required=True)
     ap.add_argument("--mt", default="mt_8bit")
+    ap.add_argument("--root", type=Path, help="directory with run/service.json (default: next to the models)")
     a = ap.parse_args()
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
     out_fd = os.dup(1)          # libraries print to stdout; keep the real one for the protocol

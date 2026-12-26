@@ -82,7 +82,8 @@ final class Preferences: ObservableObject {
         s.capture = capture
         s.screenCapture = screenCapture
         s.outputDevice = output.isEmpty ? nil : output
-        if manual, let port = UInt16(manualPort), !manualHost.isEmpty { s.target = .manual(host: manualHost, port: port) }
+        if manual, RemoteEndpoint.isURL(manualHost), let r = RemoteEndpoint(manualHost) { s.target = .remote(r) }
+        else if manual, let port = UInt16(manualPort), !manualHost.isEmpty { s.target = .manual(host: manualHost, port: port) }
         return s
     }
 }

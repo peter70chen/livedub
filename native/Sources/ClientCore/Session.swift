@@ -162,11 +162,13 @@ public final class SessionController: ObservableObject {
                     continue
                 }
                 if case .failed = state { wanted = false; break }
+                if case .pairing = state { wanted = false; break }
                 if wanted { notice = "連線中斷，重新連線中" }
             } catch let e as LinkError {
                 switch e {
                 case .refused(let code, let wait):
                     wanted = false
+                    if case .remote = settings.target { state = .pairing(message: Self.inviteMessage(code, wait)); break }
                     state = .pairing(message: code == "pairing_required" ? nil
                         : code == "invalid_pin" ? "配對碼不正確或已過期，請在 MacBook Pro 重新產生"
                         : code == "rate_limited" ? "輸入錯誤太多次，請 \(Int((wait ?? 300) / 60) + 1) 分鐘後再試" : "這台裝置需要重新配對")
@@ -178,7 +180,7 @@ public final class SessionController: ObservableObject {
                     state = .failed("沒有「區域網路」權限，Tailscale 也連不上。請到系統設定 → 隱私權與安全性 → 區域網路開啟")
                 case .timeout, .closed, .unreachable:
                     onEvent("connect_failed", ["error": "\(e)"])
-                    if case .manual = settings.target { notice = "連不上指定的主機" } else { notice = "找不到伺服器，請確認 MacBook Pro 已開機" }
+                    if case .remote(let r) = settings.target { notice = "連不上 \(r.name)" } else if case .manual = settings.target { notice = "連不上指定的主機" } else { notice = "找不到伺服器，請確認 MacBook Pro 已開機" }
                 }
             } catch { notice = "\(error)" }
             guard wanted, !Task.isCancelled else { break }
@@ -221,10 +223,29 @@ public final class SessionController: ObservableObject {
         }
     }
 
+    static func inviteMessage(_ code: String, _ wait: TimeInterval?) -> String? {
+        switch code {
+        case "invite_required": nil
+        case "invalid_invite": "邀請碼不正確、已使用過或已過期，請向屋主索取新的"
+        case "rate_limited": "輸入錯誤太多次，請 \(Int((wait ?? 60) / 60) + 1) 分鐘後再試"
+        case "invite_ended", "revoked", "expired": "此邀請碼已到期或由屋主停用"
+        default: "伺服器拒絕：\(code)"
+        }
+    }
+
+    private static let busyReasons = ["memory": "伺服器記憶體吃緊", "guest_capacity": "翻譯主機目前滿載", "quota": "今天的使用時間已用完"]
+
     private func failed(_ o: [String: Any]) {
+        if let code = o["code"] as? String, ["revoked", "expired"].contains(code), case .remote = settings.target {
+            stopAudio()
+            connector.forget(settings.target)
+            state = .pairing(message: Self.inviteMessage(code, nil))
+            link?.close()
+            return
+        }
         if o["code"] as? String == "busy" {
             let wait = (o["retry_after_ms"] as? Double ?? 3000) / 1000
-            let why = o["reason"] as? String == "memory" ? "伺服器記憶體吃緊" : "使用中 \(o["active"] as? Int ?? 0)／\(o["limit"] as? Int ?? 0)"
+            let why = Self.busyReasons[o["reason"] as? String ?? ""] ?? "使用中 \(o["active"] as? Int ?? 0)／\(o["limit"] as? Int ?? 0)"
             state = .busy(why, until: Date().addingTimeInterval(wait))
             if o["sid"] != nil {                           // resume refused: still connected and paused
                 DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
@@ -251,6 +272,7 @@ public final class SessionController: ObservableObject {
             if wanted, let link { resume(on: link) } else { state = .paused }
         case "session.closed":
             if o["reason"] as? String == "idle_timeout" { wanted = false; notice = "閒置太久，已結束。按開始可重新連線" }
+            if o["reason"] as? String == "quota" { state = .failed("今天的使用時間已用完，明天會自動恢復") }
             if o["reason"] as? String == "model_unavailable" { state = .failed("伺服器的模型無法載入") }
         case "session.idle": notice = "目前沒有人說話，偵測到語音會自動繼續"
         case "session.active": notice = nil
@@ -270,6 +292,7 @@ public final class SessionController: ObservableObject {
             voiceNote = ["voice_capacity": "口譯名額已滿，先提供字幕", "engine_in_use": "另一種語音正在使用中，先提供字幕",
                          "memory": "MacBook Pro 記憶體不足以載入這個語音，先提供字幕",
                          "shared_load": "有其他裝置加入，為了不延遲字幕，口譯已改為字幕。可改用「美佳」",
+                         "owner_active": "屋主使用中，暫時只提供字幕",
                          "overload": "伺服器負載過高，已改為字幕"][o["reason"] as? String ?? ""] ?? "口譯暫時無法使用，先提供字幕"
             draining = muted                               // the sentence being spoken is finished first (B4)
             returnSoundToBrowser()
@@ -311,10 +334,12 @@ public final class SessionController: ObservableObject {
         return rate
     }
 
+    private var relayed: Bool { route == "tailscale" || route == "remote" }
+
     private func startPlayer(_ original: StereoRing?, _ rate: Double) throws {
         let p: VoiceOutput
-        if let makePlayer { p = try makePlayer(original, rate, route == "tailscale") } else {
-            let real = try Player(deviceID: settings.outputDevice, original: original, originalRate: rate, relayed: route == "tailscale")
+        if let makePlayer { p = try makePlayer(original, rate, relayed) } else {
+            let real = try Player(deviceID: settings.outputDevice, original: original, originalRate: rate, relayed: relayed)
             real.onWarning = { [weak self] w in MainActor.assumeIsolated { self?.voiceNote = w } }
             applyLevels(real)
             p = real

@@ -1,0 +1,49 @@
+// node --test tests/theater_sync.test.mjs
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { captionAt, clock, merge, mustWait, place, toLoad } from "../web/theater/sync.js";
+
+const cues = [{ id: 1, start: 10, end: 13, voice: true }, { id: 2, start: 14, end: 16, voice: true }, { id: 3, start: 40, end: 42, voice: true }];
+
+test("a caption appears with the first word and stays until the next one or a little longer", () => {
+  assert.equal(captionAt(cues, 9.9), null);
+  assert.equal(captionAt(cues, 10).id, 1);
+  assert.equal(captionAt(cues, 13.5).id, 1);
+  assert.equal(captionAt(cues, 14).id, 2);
+  assert.equal(captionAt(cues, 25), null);
+});
+
+test("a voice begins exactly with its cue, at any playback speed", () => {
+  assert.equal(place(cues[0], 3, 8, 1), "wait");
+  assert.deepEqual(place(cues[0], 3, 9.5, 1), { delay: 0.5, offset: 0 });
+  assert.deepEqual(place(cues[0], 1.5, 9, 2), { delay: 0.5, offset: 0 });
+});
+
+test("after a jump into the middle it goes on from there", () => {
+  assert.deepEqual(place(cues[0], 3, 12, 1), { delay: 0, offset: 2 });
+  assert.deepEqual(place(cues[0], 1.5, 12, 2), { delay: 0, offset: 1 });
+  assert.equal(place(cues[0], 3, 12.8, 1), "skip");
+});
+
+test("two voices never overlap", () => {
+  assert.deepEqual(place(cues[1], 2, 14, 1, 0.4), { delay: 0.4, offset: 0 });
+  assert.equal(place(cues[1], 2, 14, 1, 2.5), "skip");
+});
+
+test("only what is near is loaded", () => {
+  assert.deepEqual(toLoad(cues, 12).map(c => c.id), [1, 2]);
+});
+
+test("playback waits for the translation, and not at the end", () => {
+  assert.equal(mustWait(10, 30, 100, false), false);
+  assert.equal(mustWait(29.8, 30, 100, false), true);
+  assert.equal(mustWait(29.8, 32, 100, true), true);
+  assert.equal(mustWait(99.8, 100, 100, false), false);
+});
+
+test("news replace and stay sorted", () => {
+  const out = merge(cues, [{ id: 4, start: 12, end: 13 }, { id: 2, start: 14, end: 16, voice: false }]);
+  assert.deepEqual(out.map(c => c.id), [1, 4, 2, 3]);
+  assert.equal(out[2].voice, false);
+  assert.equal(clock(3723), "1:02:03");
+});

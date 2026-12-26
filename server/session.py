@@ -19,6 +19,7 @@ CLOSED_GAP = 0.4             # silence after which a sentence that was cut but r
 HOLD = 0.9                   # seconds an unfinished sentence waits for its other half
 PARTIAL_FIRST, PARTIAL_STEP, PARTIAL_MIN_GAP = 0.8, 0.75, 2.0
 NO_FRAMES, SILENCE, PAUSED = 60.0, 300.0, 1800.0
+GUEST_SILENCE = 180.0        # a guest gives the place back sooner
 CONTEXT = 3                  # earlier sentences the translator sees; at the limit it goes on with the last two
 CHARACTER = 0.15             # seconds one takes to say, at least
 CONTEXT_GAP = 30.0           # after this much silence it is probably about something else
@@ -107,7 +108,9 @@ class Session:
         self.epoch = 0
         self.source = "auto"
         self.mode, self.voice = "captions", "off"
-        self.lane = Lane(key=self)
+        self.guest = info.get("tier") == "guest"
+        self.silence = GUEST_SILENCE if self.guest else SILENCE
+        self.lane = Lane(key=self, priority=int(self.guest))
         self.segmenter = Segmenter(host.vad.stream(), host.tuning)
         self.created = self.touched = self.heard = clock()
         self.reset()
@@ -230,6 +233,22 @@ class Session:
             # By way of the MLX thread: what it has already sent must reach the client first.
             self.host.after_speech(self, self.epoch)
 
+    def cut_voice(self, reason: str) -> None:
+        """At once, in mid-sentence: the owner needs the voice model now."""
+        if self.voice == "off":
+            return
+        with self.host.scheduler.cond:
+            jobs, active = list(self.lane.speech), self.lane.active
+            self.lane.speech.clear()
+            if active is not None:
+                jobs.insert(0, active)
+                self.lane.active = None
+                self.host.scheduler.control.append(active.close)     # on the MLX thread
+                self.host.scheduler.cond.notify()
+        for job in jobs:
+            self.event("tts.cancel", segment=job.segment, code="voice_ended")
+        self.voice_off(reason)
+
     def voice_drained(self, epoch: int) -> None:
         if self.epoch == epoch and self.ending and self.state in ("ready", "idle"):
             self.voice_off(self.ending)
@@ -273,6 +292,8 @@ class Session:
         self.heard = self.clock()
         self.hyp, self.shown, self.hyp_at = "", "", -1e9
         if self.state != "ready":
+            return
+        if not self.host.charge(self, span.voiced):
             return
         self.in_flight += 1
         dropped = self.host.scheduler.put_caption(
@@ -386,7 +407,7 @@ class Session:
                     self._credit(s, s[1])
             if self.segmenter.open:
                 self.heard = now
-            elif now - self.heard > SILENCE and not self.in_flight:
+            elif now - self.heard > self.silence and not self.in_flight:
                 self.release("idle")
                 self.event("session.idle")
         elif self.state == "idle" and self.segmenter.open:

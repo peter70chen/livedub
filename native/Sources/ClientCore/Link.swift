@@ -41,27 +41,35 @@ public final class Link: Channel {
     private var missedPongs = 0
     public var onRTT: (TimeInterval) -> Void = { _ in }
 
-    public init(to endpoint: NWEndpoint, keyHash: String) {
+    public convenience init(to endpoint: NWEndpoint, keyHash: String) { self.init(endpoint, keyHash: keyHash, token: nil) }
+
+    /// Through a tunnel: the certificate belongs to the name, and the token goes with the request.
+    public convenience init(to url: URL, token: String) { self.init(.url(url), keyHash: nil, token: token) }
+
+    private init(_ endpoint: NWEndpoint, keyHash: String?, token: String?) {
         (messages, feed) = AsyncStream.makeStream()
         let tls = NWProtocolTLS.Options()
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 10
         let params = NWParameters(tls: tls, tcp: tcp)
-        (params.defaultProtocolStack.internetProtocol as! NWProtocolIP.Options).version = .v4
+        if keyHash != nil { (params.defaultProtocolStack.internetProtocol as! NWProtocolIP.Options).version = .v4 }
         let ws = NWProtocolWebSocket.Options(.version13)
         ws.autoReplyPing = true
         ws.maximumMessageSize = 64 * 1024
         ws.setSubprotocols([Proto.subprotocol])
+        if let token { ws.setAdditionalHeaders([("Authorization", "Bearer " + token)]) }
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
         weak var weakSelf: Link?
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
-        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
-            let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate]
-            let ok = chain?.first.flatMap(Wire.keyHash(of:)) == keyHash
-            if !ok { weakSelf?.mismatch = true }
-            complete(ok)
-        }, queue)
+        if let keyHash {
+            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
+                let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate]
+                let ok = chain?.first.flatMap(Wire.keyHash(of:)) == keyHash
+                if !ok { weakSelf?.mismatch = true }
+                complete(ok)
+            }, queue)
+        }
         socket = NWConnection(to: endpoint, using: params)
         weakSelf = self
     }

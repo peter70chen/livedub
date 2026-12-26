@@ -95,6 +95,7 @@ public final class Server {
             stats = [:]
             Array(peers.values).forEach { self.drop($0, notifyWorker: false) }
         }
+        worker.onStart = { [weak self] in self?.tellDevices() }
         queue.async { self.worker.start() }
         monitor.pathUpdateHandler = { [weak self] _ in self?.networkChanged() }
         monitor.start(queue: queue)
@@ -110,6 +111,11 @@ public final class Server {
         interfaces = Interface.current()
         if listening { bonjour.update(config.policy.homeInterfaces(interfaces)) }
         for p in peers.values where config.policy.route(peer: p.ip, local: nil, interfaces: interfaces) == nil { drop(p) }
+    }
+
+    /// Browser sessions opened from a paired device end when that device is removed.
+    private func tellDevices() {
+        worker.send(.init(0, .json, jsonData(["type": "devices", "ids": devices.devices.map(\.id)])))
     }
 
     private func count(_ key: String) { counters[key, default: 0] += 1 }
@@ -231,7 +237,7 @@ public final class Server {
         var ok: [String: Any] = ["type": "auth.ok", "device_id": device.id, "route": p.route.rawValue]
         ok["token"] = token
         send(p, ok)
-        worker.send(.init(p.id, .open, jsonData(["route": p.route.rawValue])))
+        worker.send(.init(p.id, .open, jsonData(["route": p.route.rawValue, "device": device.id, "name": device.name])))
         log("connected", ["conn": Int(p.id), "route": p.route.rawValue])
         onChange()
     }
@@ -265,6 +271,7 @@ public final class Server {
     public func revoke(_ id: String) -> Bool {
         guard (try? devices.revoke(id)) == true else { return false }
         peers.values.filter { $0.device?.id == id }.forEach { drop($0) }
+        tellDevices()
         return true
     }
 

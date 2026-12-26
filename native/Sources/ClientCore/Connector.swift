@@ -2,7 +2,7 @@ import Foundation
 import Network
 import Wire
 
-public enum Target: Equatable { case automatic, manual(host: String, port: UInt16) }
+public enum Target: Equatable { case automatic, manual(host: String, port: UInt16), remote(RemoteEndpoint) }
 
 public struct Credentials: Codable, Equatable {
     public var deviceID: String, token: String
@@ -66,6 +66,7 @@ public struct Connector {
     /// Bonjour, then Tailscale; or only the address typed in by hand. Another path is tried
     /// solely because a path is unreachable, never to get around a refusal.
     public func connect(_ target: Target, pin: String?) async throws -> Connected {
+        if case .remote(let r) = target { return try await remote(r, invite: pin) }
         if case .manual(let host, let port) = target {
             return try await attempt(Self.endpoint(host, port), host, timeout: 5, pin: pin)
         }
