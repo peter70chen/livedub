@@ -84,9 +84,15 @@ def numbers(text: str, *, expected: set[tuple[Decimal, bool]] | None = None) -> 
 
 def check(src: str, zh: str) -> bool:
     expected = numbers(src)
+    # Interpret shorthand only when the source provides the missing digits.
+    for year in re.findall(r"\b(?:19|20)\d\d\b", src):
+        short = "".join("零一二三四五六七八九"[int(d)] for d in year[-2:])
+        zh = re.sub(rf"(?<!{_HAN})(?<!\d){short}(?=年)", year, zh)
+    zh = re.sub(rf"(?<!{_HAN})(?<!\d)十([一二三四五六七八九])([一二三四五六七八九])(?=[個天位人])",
+                r"十\1到十\2", zh)
     actual = numbers(zh, expected=expected)
     # "Both" may be explicit (兩個) or implicit (雙方).
-    if (2, False) in actual and re.search(r"\bboth\b", src, re.I):
+    if (2, False) in actual and re.search(r"\b(?:both|a couple of)\b", src, re.I):
         expected.add((Decimal(2), False))
     return expected == actual
 

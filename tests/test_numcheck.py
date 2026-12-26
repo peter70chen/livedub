@@ -6,6 +6,7 @@ from server.taiwan import Taiwan
 
 
 @pytest.mark.parametrize("source, translation", [
+    ("in 2019", "一八年"), ("15 or 16", "十六七個"), ("a couple of days", "三天"),
     ("100,000 chips", "1 萬顆晶片"),
     ("360万円から1800万円", "36萬到180萬日圓"),
     ("256 gigs to 1TB", "換成 1TB"),
@@ -71,6 +72,7 @@ def test_equivalent(source, translation):
 
 
 COLLOQUIAL = [
+    ("a couple of days", "兩天"), ("15 or 16", "十五六個"), ("in 2019", "一九年"),
     ("wait 3 minutes", "等三分鐘"),
     ("5 hours", "五小時"),
     ("four models", "四款模型"),
