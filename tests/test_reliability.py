@@ -18,6 +18,7 @@ def test_minute_snapshots_when_active_or_changed(capsys):
     w.log_stats(w.stats())
     w.count("theater_num_mismatch")
     w.lat["mt"].extend([0.2, 0.4])
+    w.theater_rtf("taiwan_f", 0.62)
     w.clock.return_value = 119
     w.log_stats(w.stats())
     assert not capsys.readouterr().err
@@ -29,6 +30,7 @@ def test_minute_snapshots_when_active_or_changed(capsys):
     assert set(record) == {"t", "event", "counters", "latency"}
     assert record["counters"] == {"theater_num_mismatch": 1}
     assert record["latency"]["mt"] == {"p50": 0.2, "p95": 0.4, "n": 2}
+    assert record["latency"]["theater_rtf_taiwan_f"] == {"p50": 0.62, "p95": 0.62, "n": 1}
     w.clock.return_value = 180
     w.log_stats(w.stats())
     assert not capsys.readouterr().err

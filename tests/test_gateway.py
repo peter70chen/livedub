@@ -426,7 +426,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         page = await (await self.http.get("/theater")).text()
         versions = set()                         # a new address for each release, and always asked about again
         script = await self.http.get("/theater/app.js")
-        for path in (*re.findall(r'"(/theater/[\w.]+\?v=\w+)"', page), "/theater/sync.js?" + re.search(r'sync\.js\?(v=\w+)', await script.text())[1]):
+        for path in (*re.findall(r'"(/theater/[\w.-]+\?v=\w+)"', page), "/theater/sync.js?" + re.search(r'sync\.js\?(v=\w+)', await script.text())[1]):
             r = await self.http.get(path)
             self.assertEqual((r.status, r.headers["Cache-Control"]), (200, "no-cache"), path)
             versions.add(path.split("?")[1])
@@ -436,4 +436,5 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         m = json.loads(await (await self.http.get("/theater/manifest.json")).text())
         self.assertEqual(m["display"], "standalone")
         for icon in m["icons"]:
+            self.assertEqual(icon["src"].split("?")[-1], next(iter(versions)))
             self.assertEqual((await self.http.get(icon["src"])).status, 200)

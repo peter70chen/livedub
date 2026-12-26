@@ -8,8 +8,8 @@ import pytest
 
 from server.gateway import Gateway
 from server.theater import Job, Run, YouTube
-from tests.fakes import Bench, FakeEngine
-from tests.test_theater import ID
+from tests.fakes import Bench, FakeEngine, tone
+from tests.test_theater import ID, FakeMedia
 
 
 def prepare(root, bench):
@@ -56,12 +56,18 @@ def test_adopt_and_resume_without_retranslating(tmp_path, graceful):
             assert adopted.ready_until == 4 and adopted.timeline.gap(9) == 16
             assert bool(await adopted.sound(1, 1)) == graceful
             assert bool(adopted.status(2)["cues"]) != graceful
-            with patch.object(YouTube, "open", side_effect=RuntimeError) as decoder:
-                adopted.sync(1, True)
-                await bench.until(lambda: decoder.called)
+            sound = FakeMedia(tone(16, 0))
+            sound.folder.rmdir()
+            sound.pcm[5 * 16000:7 * 16000] = 0.5
+            bench.engine.script[0.5] = ["Next."]
+            with patch.object(YouTube, "open", side_effect=sound.open) as decoder:
+                adopted.sync(1, False)
+                await bench.until(lambda: adopted.ready_until == 16 and all(c.seconds for c in adopted.timeline.cues))
                 decoder.assert_called_once_with(4)
-                assert sum(c[0] == "mt" for c in bench.engine.calls) == 1
-            assert adopted.timeline.add(4, 6, "Next", "接著").id > 2
+                assert [c[1] for c in bench.engine.calls if c[0] == "mt"] == ["Hello.", "Next."]
+            first, second = adopted.timeline.cues
+            assert first.id == 1 and second.id > 2 and second.start > 4
+            assert adopted.status(2)["rev"] > 2
             fresh.remove(job.id)
         finally:
             await fresh.stop()
