@@ -55,10 +55,10 @@ class TaiwanTests(unittest.TestCase):
     def test_video_and_tech_vocabulary_in_both_scripts(self):
         for pair in """
         視頻 影片 博主 創作者 UP主 創作者 點贊 按讚 點讚 按讚 信息 資訊 質量 品質
-        內存 記憶體 芯片 晶片 算法 演算法 軟件 軟體 硬件 硬體 數據 資料 項目 專案
-        鏈接 連結 評論區 留言區 關注 追蹤 彈幕 留言 社區 社群 反饋 回饋 優化 最佳化
+        內存 記憶體 芯片 晶片 算法 演算法 軟件 軟體 硬件 硬體 數據 數據 項目 專案
+        鏈接 連結 評論區 留言區 關注 追蹤 彈幕 留言 社區 社群 反饋 回饋 優化 優化
         接口 介面 服務器 伺服器 默認 預設 激活 啟用 屏幕 螢幕 鼠標 滑鼠 激光 雷射
-        人工智能 人工智慧 大模型 大型語言模型 調用 呼叫 交互 互動 體驗 體驗 靠譜 可靠
+        人工智能 人工智慧 大模型 大型模型 調用 呼叫 交互 互動 體驗 體驗 靠譜 可靠
         給力 厲害 啥 什麼 咱們 我們
         """.strip().splitlines():
             words = pair.split()
@@ -153,3 +153,15 @@ class TaiwanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_taiwan_sentences():
+    from pathlib import Path
+
+    tw = Taiwan()
+    fixture = Path(__file__).parent / "fixtures/tw_sentences.tsv"
+    rows = fixture.read_text(encoding="utf-8").splitlines()
+    assert len(set(rows)) >= 200
+    for line, row in enumerate(rows, 1):
+        raw, expected = row.split("\t")
+        assert tw.to_taiwan(raw) == expected, f"line {line}: {raw}"

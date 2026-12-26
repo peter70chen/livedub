@@ -29,6 +29,22 @@ class NormTests(unittest.TestCase):
                     "$1,250 美元": "一千兩百五十美元", "$35 億": "三十五億美元", "$2M": "兩百萬美元", "€20": "二十歐元",
                     "3 billion": "三十億", "$10–20": "十到二十美元"})
 
+    def test_spoken_figures(self):
+        self.check({
+            "$7.50": "七點五美元", "$12.00": "十二美元", "NT$3.05": "新台幣三點零五元",
+            "€7.50–9.00": "七點五到九歐元", "3.50": "三點五零",
+            "下跌 -3%": "下跌百分之三", "減少 -5%": "減少百分之五", "降 -2%": "降百分之二",
+            "下跌了−3%": "下跌了百分之三", "氣溫 -5 度": "氣溫負五度",
+            "1/3 的人": "三分之一的人", "約 2/5": "約五分之二", "3/4 杯": "四分之三杯",
+            "早上 10:30": "早上十點三十分", "10:30": "十點三十分", "下午 2:05": "下午兩點零五分",
+            "09:00 開會": "九點整開會", "7nm": "七奈米", "3nm": "三奈米", "1.4 nm": "一點四奈米",
+        })
+
+    def test_dates_timestamps_and_non_fractions(self):
+        for text in ("2026/1/3", "3/4/2026", "12/25", "1/0", "1/3日", "12:30:45", "25:61", "A1/3"):
+            with self.subTest(text=text):
+                self.assertEqual(say(text), text)
+
     def test_ranges(self):
         self.check({"10–20 分鐘": "十到二十分鐘", "10-20%": "百分之十到二十", "10%~20%": "百分之十到二十",
                     "10~20 倍": "十到二十倍", "3-5 天": "三到五天", "~30 分鐘": "大約三十分鐘"})
@@ -42,7 +58,7 @@ class NormTests(unittest.TestCase):
                     "TCP/IP": "TCP/IP"})
 
     def test_what_is_not_a_quantity_is_left_alone(self):
-        for text in ("GPT-4", "Q4", "H100", "5G", "4K", "3D", "COVID-19", "RTX 4090Ti", "10:30", "2026-12-26", "1.2.3",
+        for text in ("GPT-4", "Q4", "H100", "5G", "4K", "3D", "COVID-19", "RTX 4090Ti", "2026-12-26", "1.2.3",
                      "24/7", "比數 3-2", "https://example.com/a/b", "GPU 和 AI", "今天天氣很好。", ""):
             with self.subTest(text):
                 self.assertEqual(say(text), text)
