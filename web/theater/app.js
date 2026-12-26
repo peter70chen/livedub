@@ -356,6 +356,10 @@ addEventListener("keydown", e => {
   if (e.key === "f") $("wide").click();
 });
 
+const SIZES = [[0.85, "小"], [1, "中"], [1.2, "大"], [1.4, "特大"]];
+// The nearest step, so that a size saved by an earlier version still counts.
+const sizeIndex = () => SIZES.reduce((best, [v], i) => Math.abs(v - prefs.size) < Math.abs(SIZES[best][0] - prefs.size) ? i : best, 0);
+
 function apply() {
   $("original").value = prefs.original;
   $("dub").value = prefs.dub;
@@ -365,7 +369,10 @@ function apply() {
   $("duck").setAttribute("aria-pressed", prefs.duck);
   $("original-text").setAttribute("aria-pressed", prefs.originalText);
   body.classList.toggle("no-original", !prefs.originalText);
-  document.documentElement.style.setProperty("--size", prefs.size);
+  const step = sizeIndex();
+  document.documentElement.style.setProperty("--size", SIZES[step][0]);
+  for (const out of document.querySelectorAll(".fontsize output")) out.textContent = SIZES[step][1];
+  for (const b of document.querySelectorAll(".fontsize button")) b.disabled = !SIZES[step + Number(b.dataset.step)];
   document.documentElement.style.setProperty("--caption", prefs.white ? "#fff" : "#ffd60a");
   levels();
 }
@@ -375,7 +382,9 @@ $("dub").addEventListener("input", change(e => ({ dub: Number(e.target.value) })
 $("source").addEventListener("change", change(e => ({ source: e.target.value })));
 $("voice").addEventListener("change", change(e => ({ voice: e.target.value })));
 $("duck").addEventListener("click", change(() => ({ duck: !prefs.duck })));
-$("size").addEventListener("click", change(() => ({ size: prefs.size >= 1.45 ? 0.85 : prefs.size + 0.15 })));
+for (const b of document.querySelectorAll(".fontsize button")) {
+  b.addEventListener("click", change(() => ({ size: SIZES[sizeIndex() + Number(b.dataset.step)]?.[0] ?? prefs.size })));
+}
 $("colour").addEventListener("click", change(() => ({ white: !prefs.white })));
 $("original-text").addEventListener("click", change(() => ({ originalText: !prefs.originalText })));
 $("voice-on").addEventListener("click", () => { keep({ voiceOn: !prefs.voiceOn }); hush(); done.clear(); apply(); });
