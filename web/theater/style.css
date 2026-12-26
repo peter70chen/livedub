@@ -70,7 +70,7 @@ code { font: 13px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; user-
 .fontsize button:disabled { opacity: .35; }
 .fontsize output { min-width: 2.6em; text-align: center; font-size: 13px; color: var(--dim); }
 .stage-tools .fontsize { display: none; border: 0; background: rgb(0 0 0 / .55); color: #fff; }
-.sideways .stage-tools, .filled .stage-tools { top: max(8px, var(--top)); bottom: auto; } .options select { width: auto; }
+.options select { width: auto; }
 .note { margin: 0; font-size: 13px; color: var(--dim); } .note:empty { display: none; }
 
 /* a phone held sideways, or the button: only the picture, captions on top of it */
@@ -80,13 +80,17 @@ code { font: 13px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; user-
   [data-screen=player] .stage { flex: 1; aspect-ratio: auto; }
   [data-screen=player] .overlay { display: block; }
   [data-screen=player] .stage-tools .fontsize { display: flex; }
-  .stage-tools { right: max(8px, var(--right)); top: max(8px, var(--top)); bottom: auto; }
+  .stage-tools { top: max(8px, var(--top)); bottom: auto; left: 50%; right: auto; width: max-content; transform: translateX(-50%); }
+  .wait { top: calc(max(8px, var(--top)) + 56px); }
 }
 /* works with the rotation lock on, too */
 .sideways .stage { position: fixed; top: 50%; left: 50%; width: 100dvh; height: 100dvw; aspect-ratio: auto; transform: translate(-50%, -50%) rotate(90deg); z-index: 10; }
 .sideways .overlay, .filled .overlay { display: block; }
 .sideways .stage-tools .fontsize, .filled .stage-tools .fontsize { display: flex; }
 .filled .stage { position: fixed; inset: 0; aspect-ratio: auto; z-index: 10; }
+/* Centred: the system draws the time and battery over the top right corner of a full screen page. */
+.sideways .stage-tools, .filled .stage-tools { top: max(8px, var(--top)); bottom: auto; left: 50%; right: auto; width: max-content; transform: translateX(-50%); }
+.sideways .wait, .filled .wait { top: calc(max(8px, var(--top)) + 56px); }
 
 /* iPhone Duo opened, iPad, Mac: picture and captions left, transcript right, nothing across the hinge */
 @media (min-width: 680px) and (min-height: 520px), (horizontal-viewport-segments: 2) {

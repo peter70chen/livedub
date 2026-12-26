@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -255,6 +256,13 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_page_is_an_installable_app(self):
         page = await (await self.http.get("/theater")).text()
+        versions = set()                         # a new address for each release, and always asked about again
+        script = await self.http.get("/theater/app.js")
+        for path in (*re.findall(r'"(/theater/[\w.]+\?v=\w+)"', page), "/theater/sync.js?" + re.search(r'sync\.js\?(v=\w+)', await script.text())[1]):
+            r = await self.http.get(path)
+            self.assertEqual((r.status, r.headers["Cache-Control"]), (200, "no-cache"), path)
+            versions.add(path.split("?")[1])
+        self.assertEqual((len(versions), (await self.http.get("/theater")).headers["Cache-Control"]), (1, "no-cache"))
         for part in ("viewport-fit=cover", "apple-mobile-web-app-capable", "/theater/manifest.json", "playsinline"):
             self.assertIn(part, page)
         m = json.loads(await (await self.http.get("/theater/manifest.json")).text())

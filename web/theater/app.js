@@ -1,4 +1,4 @@
-import { captionAt, clock, indexAt, merge, mustWait, place, toLoad } from "./sync.js";
+import { captionAt, clock, indexAt, merge, mustWait, place, toLoad } from "./sync.js?v=20261226b";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
