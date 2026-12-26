@@ -6,6 +6,9 @@ import Foundation
 /// sentence being spoken is never part of the calculation and is never cut off.
 public struct VoiceQueue {
     public static let maxRate = 1.15, dropAfter = 3.0
+    /// Sound in hand before a sentence starts. The server's pieces are 0.16 s and it needs less than 0.1 s for
+    /// each, so this has to cover one of them and the network. After an underrun the player allows itself more, up to `most`.
+    public static func buffer(relayed: Bool) -> (first: TimeInterval, most: TimeInterval) { relayed ? (0.16, 0.6) : (0.1, 0.3) }
 
     public struct Item {
         public let segment: UInt32, sourceEnd: TimeInterval

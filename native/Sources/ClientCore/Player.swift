@@ -52,8 +52,7 @@ public final class Player: VoiceOutput {
             throw AudioError(status: 0, what: "找不到選擇的耳機")
         }
         device = d
-        buffer = relayed ? 0.2 : 0.12
-        maxBuffer = relayed ? 0.6 : 0.3
+        (buffer, maxBuffer) = VoiceQueue.buffer(relayed: relayed)
         var id = d.object
         guard let unit = engine.outputNode.audioUnit else { throw AudioError(status: 0, what: "無法開啟音訊輸出") }
         try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, 4), "無法使用選擇的耳機")
@@ -225,6 +224,7 @@ public final class SilentPlayer: VoiceOutput {
     public func append(_ s: UInt32, _ pcm: Data) {
         received[s, default: 0] += pcm.count / 2
         _ = queue.append(s, pcm)
+        advance()                                          // as the real player does
     }
     public func end(_ s: UInt32) { queue.end(s) }
     public func cancel(_ s: UInt32) { queue.cancel(s) }
@@ -242,7 +242,7 @@ public final class SilentPlayer: VoiceOutput {
             if clock >= have, c.ended { onProgress(c.segment, c.samples); queue.finishCurrent(); onFinished(c.segment, c.samples) }
         }
         while true {
-            switch queue.step(now: now, buffer: 0.12) {
+            switch queue.step(now: now, buffer: VoiceQueue.buffer(relayed: false).first) {
             case .none: return
             case .dropped(let s): onDropped(s)
             case .start(let s, let r):

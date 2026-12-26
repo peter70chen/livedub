@@ -56,6 +56,7 @@ class Piece:
     """Something to translate and show."""
     text: str
     incomplete: bool = False
+    closed: bool = False         # incomplete only because it was cut there; it reads like a whole sentence
 
 
 @dataclass(slots=True)
@@ -65,6 +66,7 @@ class Tail:
     start: int
     end: int
     timer_from: float | None = None
+    closed: bool = False
 
 
 @dataclass
@@ -76,6 +78,7 @@ class Assembler:
     def feed(self, text: str, source: str, start: int, forced: bool, rate: int = 16000) -> tuple[list[Piece], Tail | None]:
         """Returns the new pieces and the tail they replace, if any."""
         old, self.tail = self.tail, None
+        closed = not unfinished(text, source)
         if old and (start - old.end) / rate < MERGE_GAP:
             # At most two spans per voice utterance. A third hard cut used to
             # produce ~10 s of dubbing and starve the next sentence.
@@ -88,5 +91,5 @@ class Assembler:
             done, tail = split_tail(text, source, forced)
         pieces = [Piece(done)] if done else []
         if tail:
-            pieces.append(Piece(tail, incomplete=True))
+            pieces.append(Piece(tail, incomplete=True, closed=closed))
         return pieces, old

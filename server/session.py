@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -15,9 +15,13 @@ from .vad import RATE, Segmenter
 
 CREDIT = 50                  # unacknowledged 20 ms frames the client may have in flight
 ACK_EVERY = 5
+CLOSED_GAP = 0.4             # silence after which a sentence that was cut but reads as finished is finished
 HOLD = 0.9                   # seconds an unfinished sentence waits for its other half
 PARTIAL_FIRST, PARTIAL_STEP, PARTIAL_MIN_GAP = 0.8, 0.75, 2.0
 NO_FRAMES, SILENCE, PAUSED = 60.0, 300.0, 1800.0
+CONTEXT = 3                  # earlier sentences the translator sees; at the limit it goes on with the last two
+CHARACTER = 0.15             # seconds one takes to say, at least
+CONTEXT_GAP = 30.0           # after this much silence it is probably about something else
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +41,7 @@ class PartialJob:
     shown: str
     may_show: bool
     segment: int
+    context: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,14 +56,37 @@ class EarlyJob:
 class SpeechJob:
     epoch: int
     segment: int
-    text: str
     end_us: int
+    phrases: deque = field(default_factory=deque)
+    complete: bool = True        # False while the translator is still writing
+    starved: bool = False        # the voice has said every phrase it was given
+    given: int = 0               # characters in `phrases` so far, and seconds of voice made of them
+    made: float = 0.0
     chunks: object = None
     samples: int = 0
     seq: int = 0
     began: float = 0.0
     unwanted: bool = False       # the client has already skipped it
     spent: float = 0.0
+
+    @property
+    def ready(self) -> bool:
+        return bool(not self.starved or self.phrases or self.complete or self.unwanted)
+
+    def add(self, phrase: str) -> "SpeechJob":
+        self.phrases.append(phrase)
+        self.given += len(phrase)
+        return self
+
+    @property
+    def turning(self) -> bool:
+        """Probably near the end of what it was given. Going on with the next phrase takes longer."""
+        return self.given * CHARACTER - self.made < 0.4
+
+    def text(self):
+        """For Engine.speak: the phrases as they come, None while the next one is not known."""
+        while self.phrases or not self.complete:
+            yield self.phrases.popleft() if self.phrases else None
 
     def close(self) -> None:
         """Only on the MLX thread."""
@@ -89,6 +117,9 @@ class Session:
         self.assembler = Assembler()
         self.languages: deque[str] = deque(maxlen=3)
         self.recent: deque[str] = deque(maxlen=2)
+        self.context: list[tuple[str, str]] = []
+        self.context_source, self.context_end = None, 0
+        self.written = 0             # characters of the caption in progress that are on screen
         self.next_segment = 1
         self.next_seq = 0
         self.acked = -1
@@ -177,6 +208,7 @@ class Session:
         self.touched = self.heard = self.clock()
         self.event("session.ready", source=self.source, mode=self.mode, voice=self.voice,
                    credit_frames=CREDIT)
+        self.look_ahead(self.source)
 
     def voice_off(self, reason: str) -> None:
         """Permanent for this epoch, unlike a suspension."""
@@ -301,7 +333,25 @@ class Session:
         if self.ending or self.host.suspended[self.voice]:
             self.event("tts.cancel", segment=segment, code="voice_ended" if self.ending else "suspended")
             return
-        self.host.scheduler.put_speech(self.lane, SpeechJob(self.epoch, segment, text, end_us))
+        self.host.scheduler.put_speech(self.lane, SpeechJob(self.epoch, segment, end_us).add(text))
+
+    # -- what the translator is told about the conversation so far -----------
+    def context_for(self, source: str, start: int) -> tuple:
+        if source != self.context_source or (start - self.context_end) / RATE > CONTEXT_GAP:
+            self.context, self.context_source = [], source
+        return tuple(self.context)
+
+    def remember(self, text: str, zh: str, end: int) -> None:
+        """Grows to CONTEXT and then falls back to two, so that most prompts only add to the one before."""
+        self.context.append((text, zh))
+        self.context_end = end
+        if len(self.context) > CONTEXT:
+            del self.context[:-2]
+
+    def look_ahead(self, source: str) -> None:
+        """The next prompt is known up to the speaker's words. That much is read while they talk."""
+        if source and source != "auto":
+            self.host.scheduler.put_ahead(self.lane, (source, self.context_for(source, self.context_end)))
 
     def _expire(self) -> None:
         for job in self.host.scheduler.expire_speech(self.lane, lambda j: self.lag(j.end_us)):
@@ -358,12 +408,15 @@ class Session:
             return
         t.timer_from = t.timer_from or now
         # A continuation would start within the merge gap plus pre-roll and onset detection.
-        if seg.open or (seg.position - t.end) / RATE > MERGE_GAP + 0.3 or now - t.timer_from >= HOLD:
+        gap = CLOSED_GAP if t.closed else MERGE_GAP + 0.3
+        if seg.open or (seg.position - t.end) / RATE > gap or now - t.timer_from >= HOLD:
             self.assembler.tail = None
             self.speak_tail(t)
 
     def speak_tail(self, t: Tail) -> None:
         if self.tail_text:
+            self.remember(t.text, self.tail_text, t.end)
+            self.look_ahead(self.context_source)
             self.speak(t.segment, self.tail_text, t.end * 1_000_000 // RATE)
 
     def _partial(self, now: float) -> None:
@@ -375,7 +428,8 @@ class Session:
         if source is None:
             return
         job = PartialJob(self.epoch, source, seg.current(), self.hyp, self.shown,
-                         now - self.shown_at >= PARTIAL_MIN_GAP, self.next_segment)
+                         now - self.shown_at >= PARTIAL_MIN_GAP, self.next_segment,
+                         self.context_for(source, seg.origin))
         if self.host.scheduler.put_partial(self.lane, job):
             self.hyp_at = now
 
@@ -386,4 +440,5 @@ class Session:
 
     def note_tail(self, segment: int, piece, span, zh: str) -> None:
         self.tail_text = zh
-        self.assembler.tail = Tail(segment, piece.text, span.start, span.end)
+        self.assembler.tail = Tail(segment, piece.text, span.start, span.end, closed=piece.closed)
+        self._release_tail(self.clock())

@@ -255,7 +255,7 @@ public final class SessionController: ObservableObject {
         case "session.idle": notice = "目前沒有人說話，偵測到語音會自動繼續"
         case "session.active": notice = nil
         case "flow.ack": uplink?.acknowledge(through: o["through_seq"] as? Int ?? 0, credit: o["credit_frames"] as? Int ?? 0)
-        case "caption.partial": captions.partial(segment, text)
+        case "caption.partial": captions.partial(segment, text, replaces: replaces)
         case "caption.final":
             captions.final(segment, text, replaces: replaces)
             if notice == Self.unknownLanguage { notice = nil }

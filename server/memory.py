@@ -1,4 +1,4 @@
-"""The 14 GiB bound for the whole service (REVIEW-OPUS B1, H6).
+"""The 16 GiB bound for the whole service (REVIEW-OPUS B1, H6).
 
 MLX's own memory limit is only a guideline, so three layers work together:
 1. Budget: nothing is admitted, loaded or computed unless its expected need still fits.
@@ -11,11 +11,11 @@ import threading
 import time
 
 GIB = 1024**3
-CAP = 14 * GIB
+CAP = 16 * GIB
 
 # Growth measured on the M1 Max including the peak while loading, rounded up (docs/P0.md). The captions models are booked together: 1.6 of it is for ASR 1.7B over 0.6B.
 MODEL = {"taiwan_f": 3.5, "taiwan_m": 3.5, "meijia": 0.2, "mt": 7.8, "mt_8bit": 9.6, "kokoro": 0.9, "qwen": 3.5}
-STEP = {"caption": 0.5, "early": 0.5, "partial": 0.8, "speech": 0.8}      # working memory of one job
+STEP = {"caption": 0.5, "early": 0.5, "ahead": 0.5, "partial": 0.8, "speech": 0.8}      # working memory of one job
 
 
 class OutOfBudget(Exception):

@@ -32,7 +32,9 @@ Every message after `session.start` carries `sid` and `epoch`. Data of an older 
 
 ## Captions
 
-- `caption.partial {segment, rev, text}`: provisional; a higher `rev` replaces a lower one.
+- `caption.partial {segment, rev, text, replaces?:[…]}`: provisional; a higher `rev` replaces a lower one. Sent while the
+  speaker is talking, and again while the final translation is being written. `replaces` names the unfinished caption
+  that is being completed, so that the two are not shown together.
 - `caption.final {segment, replaces:[…], text, source, target, incomplete, forced, start_us, end_us, …_ms}`.
   `replaces` names earlier finals that must be removed: a sentence cut by a pause or the 3.2 s cap is translated
   again as a whole. `incomplete` finals are shown but not spoken until completed or the continuation window expires (0.9 s idle).

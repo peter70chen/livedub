@@ -49,7 +49,7 @@ class Tuning:
     off: float = 0.35
     start_windows: int = 2
     end_silence: float = 0.22
-    early_silence: float = 0.09      # three windows: likely the end, so recognition may start
+    early_silence: float = 0.06      # two windows: possibly the end, so recognition may start
     pre_roll: float = 0.2
     soft_cap: float = 2.0
     hard_cap: float = 3.2

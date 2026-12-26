@@ -17,7 +17,8 @@ import numpy as np
 VOICES = Path(__file__).parent.parent / "config/voices"
 NAMES = {"taiwan_f": "taiwan-f", "taiwan_m": "taiwan-m"}
 SEED = 20
-INTERVAL = 0.24                              # three codec frames; the player starts with 0.12-0.2 s
+FIRST, LATER = 2, 3                          # codec frames of 80 ms per piece of sound; the first two leave early
+NOTHING = np.zeros(0, np.float32)
 
 
 def read_reference(name: str, folder: Path = VOICES) -> tuple[np.ndarray, str]:
@@ -29,7 +30,10 @@ def read_reference(name: str, folder: Path = VOICES) -> tuple[np.ndarray, str]:
 
 
 class Natural:
-    """Runs on the MLX thread only. One sentence at a time: the decoder keeps its state in the model."""
+    """Runs on the MLX thread only. One sentence at a time: the decoder keeps its state in the model.
+
+    A sentence may arrive in phrases. The model then continues its own voice: what it has said so far is added
+    to the reference, and the decoder is not reset, so there is no seam in tone, pace or waveform."""
 
     def __init__(self, folder: Path, mx, voices: Path = VOICES):
         from mlx_audio.tts.utils import load_model
@@ -52,6 +56,7 @@ class Natural:
     def choose(self, voice: str) -> None:
         pcm, self.text = read_reference(NAMES[voice], self.voices)
         self.reference, self._state = self.mx.array(pcm), None
+        self._key = (self.reference.size, float(self.reference.sum()))    # how the library names this clip
 
     # -- The library decodes the end of the reference before every sentence so that the first sound has
     # its context: 90 ms on the M1 Max, always with the same result. Keep that result instead.
@@ -80,10 +85,78 @@ class Natural:
         self._decoder._transformer_cache = fresh
         return self.mx.zeros((1, 1, 0))
 
-    def stream(self, text: str) -> Iterator[np.ndarray]:
-        self.mx.random.seed(SEED)                # the same sentence always sounds the same
+    def stream(self, phrases) -> Iterator[np.ndarray]:
+        """`phrases`: a sentence, or an iterator that gives None while the next phrase is not known."""
+        mx = self.mx
+        mx.random.seed(SEED)                     # the same sentence always sounds the same
         self._decoder.reset_streaming_state()    # whatever a cancelled sentence left behind
-        for r in self.model.generate(text=text, ref_audio=self.reference, ref_text=self.text, lang_code="chinese",
-                                     split_pattern="", stream=True, streaming_interval=INTERVAL, temperature=0.6,
-                                     max_tokens=int(40 + 5 * len(text))):
-            yield np.asarray(r.audio.astype(self.mx.float32)).reshape(-1)
+        said, codes, size = self.text, None, FIRST
+        for phrase in [phrases] if isinstance(phrases, str) else phrases:
+            if phrase is None:
+                yield NOTHING
+                continue
+            if not any(c.isalnum() for c in phrase):
+                continue
+            frames, done = [], 0
+            inputs, reference = self._inputs(phrase, said, codes)
+            if codes is None:
+                mx.eval(self._primed_step(reference[:, :, -25:]))
+            for frame in self._frames(*inputs, limit=int(40 + 5 * len(phrase))):
+                frames.append(frame)
+                if len(frames) - done >= size:
+                    yield self._sound(frames[done:])
+                    done, size = len(frames), LATER if done else FIRST
+            if frames[done:]:
+                yield self._sound(frames[done:])
+            if frames:
+                said += phrase
+                codes = mx.concatenate([reference, mx.stack(frames, axis=2)], axis=2)
+                mx.eval(codes)
+        mx.clear_cache()
+
+    def _sound(self, frames) -> np.ndarray:
+        wav = self._step(self.mx.stack(frames, axis=2)).reshape(-1)
+        return np.asarray(wav.astype(self.mx.float32))
+
+    def _inputs(self, phrase: str, said: str, codes):
+        """The library continues a reference it finds in its own cache: (codes, text tokens)."""
+        m, key = self.model, (said, self._key)
+        if codes is not None:
+            ids = m.tokenizer.encode(f"<|im_start|>assistant\n{said}<|im_end|>\n")[3:-2]
+            m._icl_cache[key] = (codes, self.mx.array(ids)[None])
+        try:
+            embeds, _, pad, reference = m._prepare_icl_generation_inputs(
+                text=phrase, ref_audio=self.reference, ref_text=said, language="chinese")
+        finally:
+            if codes is not None:
+                m._icl_cache.pop(key, None)
+        return (embeds, pad), reference
+
+    def _frames(self, embeds, pad, limit: int):
+        """mlx-audio's `_generate_icl` without the decoder, one [1, 16] frame at a time."""
+        mx, talker, sample = self.mx, self.model.talker, self.model._sample_token
+        config, predictor = self.model.config.talker_config, talker.code_predictor
+        end = config.codec_eos_token_id
+        special = [i for i in range(config.vocab_size - 1024, config.vocab_size) if i != end]
+        cache, small, before = talker.make_cache(), predictor.make_cache(), []
+        for _ in range(limit):
+            logits, hidden = talker(embeds, cache=cache)
+            token = sample(logits, temperature=0.6, repetition_penalty=1.5,
+                           generated_tokens=before or None, suppress_tokens=special)
+            over = token[0, 0] == end
+            first = talker.get_input_embeddings()(token)
+            row, embeds = [token], pad + first
+            for c in small:
+                c.keys, c.values, c.offset = None, None, 0
+            given = mx.concatenate([hidden[:, -1:, :], first], axis=1)
+            for i in range(config.num_code_groups - 1):
+                logits, small, _ = predictor(given, cache=small, generation_step=i)
+                row.append(sample(logits, temperature=0.6))
+                given = predictor.codec_embedding[i](row[-1])
+                embeds = embeds + given
+            frame = mx.concatenate(row, axis=1)
+            mx.eval(embeds, frame, over)
+            if over.item():
+                return
+            before.append(int(token[0, 0]))
+            yield frame

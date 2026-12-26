@@ -111,9 +111,10 @@ class NaturalVoiceTests(unittest.IsolatedAsyncioTestCase):
         seen = []
 
         class Voice:
-            def stream(self, text):
-                seen.append(text)
-                yield np.full(4800, 0.5, np.float32)
+            def stream(self, phrases):
+                for text in phrases:
+                    seen.append(text)
+                    yield np.full(4800, 0.5, np.float32)
 
         e = Engine(Path("/nowhere"))
         e.voice, e._tts = "taiwan_f", Voice()

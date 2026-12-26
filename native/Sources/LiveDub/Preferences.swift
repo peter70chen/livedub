@@ -55,7 +55,7 @@ final class Preferences: ObservableObject {
     init(defaultPort: UInt16, defaults: UserDefaults = .standard) {
         d = defaults
         subtitleColor = SubtitleColor(rawValue: defaults.string(forKey: "subtitleColor") ?? "") ?? .white
-        d.register(defaults: ["source": "en", "voiceEngineV3": "taiwan_f", "capture": "browsers", "output": "", "manualHost": "192.168.1.152",
+        d.register(defaults: ["source": "en", "voiceEngineV3": "taiwan_f", "capture": "browsers", "output": "", "manualHost": "",
                               "manualPort": String(defaultPort), "fontSize": 28.0, "backdrop": 0.6, "voiceVolume": 1.0,
                               "originalVolume": 1.0, "duck": -15.0, "hotkeyStyle": 0])
         source = d.string(forKey: "source")!

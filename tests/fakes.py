@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from server import wire
+from server.phrases import Phraser
 from server.vad import WINDOW
 from server.worker import Worker
 
@@ -30,6 +31,7 @@ class FakeEngine:
         self.script, self.calls, self.delay = {}, [], delay
         self.voice, self.chunks, self.chunk_s = None, chunks, chunk_s
         self.lang = "en"
+        self.written, self.contexts = {}, []     # source text -> what the translator writes, piece by piece
         self.thread = None
 
     def adopt_thread(self): self.thread = threading.get_ident()
@@ -50,14 +52,34 @@ class FakeEngine:
         self.calls.append(("asr", level, t))
         return t, (self.lang if source == "auto" else source)
 
-    def translate(self, text, source):
+    def prepare(self, source, context=(), who=None):
+        self._on_thread(); self.calls.append(("prepare", source, context)); yield
+
+    def translating(self, text, source, context=(), who=None):
         self._on_thread()
-        self.calls.append(("mt", text, source))
-        return f"譯：{text}"
+        self.calls.append(("mt", text, source)); self.contexts.append(context)
+        out = self.written.get(text) or [f"譯：{text}"]
+        for new in out:
+            time.sleep(self.delay)
+            if isinstance(new, Exception): raise new
+            yield new
+
+    def finish(self, raw, text): return raw
+    def translate(self, *a): return "".join(self.translating(*a))
+    def phraser(self): return Phraser()
 
     def speak(self, text):
         self._on_thread()
-        self.calls.append(("speak", text))
+        self.calls.append(("speak", ""))
+        at = len(self.calls) - 1
+        for phrase in [text] if isinstance(text, str) else text:
+            if phrase is None:
+                yield b""
+                continue
+            self.calls[at] = ("speak", self.calls[at][1] + phrase)
+            yield from self._sound()
+
+    def _sound(self):
         for _ in range(self.chunks):
             time.sleep(self.delay)
             yield b"\1\0" * int(24000 * self.chunk_s)

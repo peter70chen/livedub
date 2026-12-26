@@ -180,7 +180,7 @@ class GuardTests(unittest.TestCase):
         self.mac.level = 2
         r = self.step()
         self.assertEqual((r.reason, r.unload, r.refuse), ("memory", True, False))
-        self.mac.level, self.mac.fp = 1, int(13.5 * GIB)
+        self.mac.level, self.mac.fp = 1, int(15.5 * GIB)
         r = self.step()
         self.assertEqual((r.refuse, r.unload, r.fatal), (True, True, False))
 

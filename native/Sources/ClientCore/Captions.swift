@@ -19,9 +19,10 @@ public struct CaptionBook: Equatable {
 
     public mutating func reset() { self = CaptionBook() }
 
-    public mutating func partial(_ segment: UInt32, _ text: String, now: Date = Date()) {
+    /// `replaces`: the unfinished caption this one is going to complete, so that both are never shown together.
+    public mutating func partial(_ segment: UInt32, _ text: String, replaces: [UInt32] = [], now: Date = Date()) {
         guard segment > newest else { return }       // late: the final is already out
-        lines.removeAll { $0.partial }
+        lines.removeAll { $0.partial || replaces.contains($0.id) }
         lines.append(.init(id: segment, text: text, partial: true, shownAt: now))
         trim()
     }

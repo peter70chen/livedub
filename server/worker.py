@@ -30,6 +30,7 @@ from .vad import RATE, Silero, Tuning
 
 HEAVY = ("taiwan_f", "taiwan_m", "qwen")         # 3 GiB on the GPU; suspended earlier and longer than the light ones
 LIGHT = ("meijia", "kokoro")
+SHOW_EVERY = 4               # characters between two updates of a caption that is being translated
 UNLOAD_VOICE_AFTER, UNLOAD_ALL_AFTER = 300.0, 900.0
 
 
@@ -64,13 +65,14 @@ class Worker:
         self.sessions: dict[int, Session] = {}
         self.active: set[Session] = set()
         self.counters: Counter = Counter()
-        self.lat = {k: deque(maxlen=500) for k in ("asr", "mt", "caption_total", "tts_first", "queue")}
+        self.lat = {k: deque(maxlen=500) for k in ("asr", "mt", "first_phrase", "caption_total", "tts_first", "queue")}
         self.suspended: dict[str, str | None] = dict.fromkeys(HEAVY + LIGHT)
         self.reading: Reading | None = None
         self.loaded = False
         self.fatal: str | None = None
         self.used = self.voice_used = clock()
         self._shed_at = -1e9
+        self._spoke = 0.0                        # time the caption in progress has given to voices
         self.loop: asyncio.AbstractEventLoop | None = None
         self.thread = threading.Thread(target=self._mlx_main, name="mlx", daemon=True)
         self.heartbeat = clock()
@@ -300,36 +302,46 @@ class Worker:
         pieces, old = s.assembler.feed(text, source, job.span.start, job.span.forced)
         if held and old is None:
             s.speak_tail(held)                   # too far apart to be one sentence: its turn comes first
-        reply.put((source, pieces, old))
+        first, s.next_segment = s.next_segment, s.next_segment + len(pieces)
+        reply.put((source, list(enumerate(pieces, first)), old, s.context_for(source, job.span.start)))
 
-    def _finals(self, s: Session, job: CaptionJob, source: str, results: list, old, timing: dict) -> None:
+    def _writing(self, s: Session, job: CaptionJob, segment: int, zh: str, replaces: list) -> None:
+        """The caption so far. Never shorter than what is on screen already."""
+        if self._live(s, job.epoch) and len(zh) > s.written:
+            s.written = len(zh)
+            s.rev += 1
+            s.event("caption.partial", segment=segment, rev=s.rev, text=zh, replaces=replaces)
+
+    def _final(self, s: Session, job: CaptionJob, source: str, segment: int, piece: Piece, zh: str | None,
+               error: str | None, spoken: bool, replaces: list, last: bool, timing: dict) -> None:
         if not self._live(s, job.epoch):
             return
-        s.in_flight -= 1
+        s.in_flight -= last
+        s.written = 0
         end_us = job.span.end * 1_000_000 // RATE
-        replaces = [old.segment] if old else []
-        total = self.clock() - job.queued
-        self.lat["caption_total"].append(total)
-        for piece, zh, error in results:
-            segment, s.next_segment = s.next_segment, s.next_segment + 1
-            if error:
-                self.count("rejected_" + error)
-                s.event("segment.rejected", segment=segment, code=error, replaces=replaces)
+        self.lat["caption_total"].append(self.clock() - job.queued)
+        if error:
+            self.count("rejected_" + error)
+            s.event("segment.rejected", segment=segment, code=error, replaces=replaces)
+        else:
+            self.count("captions")
+            s.event("caption.final", segment=segment, replaces=replaces, source=source, target="zh-TW",
+                    text=zh, incomplete=piece.incomplete, forced=job.span.forced,
+                    start_us=job.span.start * 1_000_000 // RATE, end_us=end_us,
+                    **{k: round(v * 1000) for k, v in timing.items()})
+            if piece.incomplete:
+                s.note_tail(segment, piece, job.span, zh)
             else:
-                self.count("captions")
-                s.event("caption.final", segment=segment, replaces=replaces, source=source, target="zh-TW",
-                        text=zh, incomplete=piece.incomplete, forced=job.span.forced,
-                        start_us=job.span.start * 1_000_000 // RATE, end_us=end_us,
-                        **{k: round(v * 1000) for k, v in timing.items()})
-                if piece.incomplete:
-                    s.note_tail(segment, piece, job.span, zh)
-                else:
+                s.remember(piece.text, zh, job.span.end)
+                if not spoken:                   # says why there is no voice
                     s.speak(segment, zh, end_us)
-            replaces = []
+        if last:
+            s.look_ahead(source)
 
     def _nothing(self, s: Session, job: CaptionJob, code: str) -> None:
         if self._live(s, job.epoch):
             s.in_flight -= 1
+            s.written = 0
             self.count("rejected_" + code)
             s.event("segment.rejected", segment=s.next_segment, code=code)
 
@@ -338,7 +350,7 @@ class Worker:
             return
         s.hyp = hyp
         if zh:
-            s.shown, s.shown_at = stable, self.clock()
+            s.shown, s.shown_at, s.written = stable, self.clock(), len(zh)
             s.rev += 1
             self.count("partials")
             s.event("caption.partial", segment=job.segment, rev=s.rev, text=zh)
@@ -384,25 +396,35 @@ class Worker:
                     job()
                     work = job = None
                     continue
-                try:
-                    if self._fits(kind, job):
-                        getattr(self, "_do_" + kind)(lane, job)
-                    elif kind == "caption":
-                        self._post(self._nothing, lane.key, job, "memory")
-                    elif kind == "speech":
-                        self._skip_speech(lane, job, "memory")
-                except Exception as exc:         # noqa: BLE001 - one bad clip must not end the service
-                    self.count("inference_errors")
-                    log("inference_error", kind=kind, error=type(exc).__name__)
-                    if kind == "caption":
-                        self._post(self._nothing, lane.key, job, "inference_error")
-                    elif kind == "speech":
-                        self._finish_speech(lane, job, failed=True)
-                if kind != "partial":
+                self._work(kind, lane, job)
+                if kind not in ("partial", "ahead"):
                     self.scheduler.note_busy(self.clock() - t)
         except BaseException as exc:             # noqa: BLE001
             self.fatal = type(exc).__name__
             log("mlx_thread_died", error=self.fatal, detail=str(exc)[:200])
+
+    def _work(self, kind: str, lane, job) -> None:
+        try:
+            if self._fits(kind, job):
+                getattr(self, "_do_" + kind)(lane, job)
+            elif kind == "caption":
+                self._post(self._nothing, lane.key, job, "memory")
+            elif kind == "speech":
+                self._skip_speech(lane, job, "memory")
+        except Exception as exc:                 # noqa: BLE001 - one bad clip must not end the service
+            self.count("inference_errors")
+            log("inference_error", kind=kind, error=type(exc).__name__)
+            if kind == "caption":
+                self._post(self._nothing, lane.key, job, "inference_error")
+            elif kind == "speech":
+                self._finish_speech(lane, job, failed=True)
+
+    def _keep_speaking(self, before: str) -> None:
+        """Between two steps of other work: enough sound for every voice to last through the next step."""
+        t = self.clock()
+        while work := self.scheduler.urgent_speech(before):
+            self._work("speech", *work)
+        self._spoke += self.clock() - t
 
     def _speaking(self) -> bool:
         with self.scheduler.cond:
@@ -422,7 +444,7 @@ class Worker:
         self.engine.trim()
         if self.budget.fits(STEP[kind]):
             return True
-        if kind == "early":                      # the caption itself will make room
+        if kind in ("early", "ahead"):            # the caption itself will make room
             return False
         self.count("over_budget_" + kind)
         self._drop_voice = True
@@ -431,6 +453,7 @@ class Worker:
 
     def _do_early(self, lane, job: EarlyJob) -> None:
         if self.loaded:
+            self._keep_speaking("recognition")
             t = self.clock()
             lane.recognized = (job.key, *self.engine.recognize(job.pcm, job.source), self.clock() - t)
 
@@ -439,6 +462,8 @@ class Worker:
         early, lane.recognized = lane.recognized, None
         self.used = t0
         self.load_captions()                     # normally done long ago; never infer without the models
+        self._spoke = 0.0
+        self._keep_speaking("recognition")
         spent = 0.0
         if early and early[0] == (job.epoch, job.span.start, job.span.end):
             _, text, detected, spent = early
@@ -457,21 +482,84 @@ class Worker:
             return None
         if isinstance(plan, str):
             return self._post(self._nothing, s, job, plan)
-        source, pieces, old = plan
-        results: list[tuple[Piece, str | None, str | None]] = []
-        for p in pieces:
-            try:
-                results.append((p, self.engine.translate(p.text, source), None))
-            except RejectedText as exc:
-                results.append((p, None, str(exc)))
-        t2 = self.clock()
-        lane.cost.append(t2 - t0 + spent)
+        source, pieces, old, context = plan
+        replaces = [old.segment] if old else []
+        for segment, p in pieces:
+            result = zh, *_ = self._translate(lane, job, segment, p, source, context, replaces)
+            t2 = self.clock()
+            self._post(self._final, s, job, source, segment, p, *result, replaces, segment == pieces[-1][0],
+                       {"queue_ms": t0 - job.queued, "asr_ms": t1 - t0, "mt_ms": t2 - t1})
+            self._keep_speaking("recognition")       # before the next piece is read
+            replaces = []
+            if zh and not p.incomplete:
+                context = (*context, (p.text, zh))
+        lane.cost.append(t2 - t0 + spent - self._spoke)
         lane.length.append(len(job.span.pcm) / RATE)
         self.lat["asr"].append(t1 - t0 + spent)
         self.lat["mt"].append(t2 - t1)
         self.lat["queue"].append(t0 - job.queued)
-        self._post(self._finals, s, job, source, results, old,
-                   {"queue_ms": t0 - job.queued, "asr_ms": t1 - t0, "mt_ms": t2 - t1})
+
+    def _translate(self, lane, job: CaptionJob, segment: int, p: Piece, source: str, context: tuple,
+                   replaces: list) -> tuple[str | None, str | None, bool]:
+        """(caption, error, spoken): shows and speaks a sentence while the rest of it is being translated."""
+        s, raw, shown, speech = lane.key, "", 0, None
+        phraser = None if p.incomplete else self.engine.phraser()
+        tokens = self.engine.translating(p.text, source, context, lane)
+        zh = error = None
+        try:
+            for new in tokens:
+                if s.epoch != job.epoch or s.state not in ("ready", "idle"):
+                    return None, "cancelled", True           # nobody is waiting for it any more
+                raw += new
+                if len(raw) - shown >= SHOW_EVERY and (text := self._readable(raw, p.text)):
+                    shown = len(raw)
+                    self._post(self._writing, s, job, segment, text, replaces)
+                for phrase in phraser.feed(new) if phraser else ():
+                    speech = self._say(lane, job, segment, speech, phrase)
+                self._keep_speaking("token")
+            zh = self.engine.finish(raw, p.text)
+            if phraser and (rest := phraser.rest()):
+                speech = self._say(lane, job, segment, speech, rest)
+        except RejectedText as exc:
+            error = str(exc)
+        finally:
+            tokens.close()
+            if speech:
+                speech.complete = True
+        return zh, error, speech is not None
+
+    def _readable(self, raw: str, text: str) -> str:
+        try:
+            return self.engine.finish(raw, text).rstrip("，、：；。…⋯「『（( ")
+        except RejectedText:                     # not yet
+            return ""
+
+    def _say(self, lane, job: CaptionJob, segment: int, speech: SpeechJob | None, phrase: str) -> SpeechJob | None:
+        """Hands a phrase to the voice. None: no voice now; the finished caption then says why."""
+        text = self._readable_aloud(phrase)
+        if speech:
+            return speech.add(text)
+        with self.scheduler.cond:
+            if not lane.voice or lane.draining or self.suspended[lane.voice]:
+                return None
+            speech = SpeechJob(job.epoch, segment, job.span.end * 1_000_000 // RATE, complete=False).add(text)
+            lane.speech.append(speech)
+        self.lat["first_phrase"].append(self.clock() - job.queued)
+        return speech
+
+    def _readable_aloud(self, phrase: str) -> str:
+        """The same wording as in the caption, but a phrase alone need not be a valid one."""
+        try:
+            return self.engine.finish(phrase, "")
+        except RejectedText:
+            return ""
+
+    def _do_ahead(self, lane, job: tuple) -> None:
+        self._keep_speaking("preparation")
+        for _ in self.engine.prepare(*job, lane):
+            self._keep_speaking("preparation")
+            if self.scheduler.waiting():
+                return self.scheduler.put_ahead(lane, job, again=True)       # it goes on from there
 
     def _do_partial(self, lane, job: PartialJob) -> None:
         hyp, _ = self.engine.recognize(job.pcm, job.source)
@@ -481,7 +569,7 @@ class Worker:
         zh = None
         if stable and stable != job.shown and job.may_show and not lane.captions:
             try:
-                zh = self.engine.translate(stable, job.source).rstrip("，、：；。…⋯")
+                zh = self.engine.translate(stable, job.source, job.context, lane).rstrip("，、：；。…⋯")
             except RejectedText:
                 zh = None
         self._post(self._partial_done, lane.key, job, hyp, stable, zh)
@@ -502,7 +590,7 @@ class Worker:
             except OutOfBudget:
                 return self._skip_speech(lane, job, "suspended")
             job.began = t
-            job.chunks = self.engine.speak(job.text)
+            job.chunks = self.engine.speak(job.text())
         if job.unwanted:
             job.close()
             return self._finish_speech(lane, job, failed=False)
@@ -513,7 +601,10 @@ class Worker:
             return None
         if pcm is None:
             return self._finish_speech(lane, job, failed=False)
-        self._post(self._speech, lane.key, job, pcm, False, False)
+        job.starved = not pcm
+        job.made += len(pcm) / 48000
+        if pcm:
+            self._post(self._speech, lane.key, job, pcm, False, False)
 
     def _skip_speech(self, lane, job: SpeechJob, code: str) -> None:
         with self.scheduler.cond:

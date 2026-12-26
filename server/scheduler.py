@@ -13,6 +13,10 @@ OVERLOAD = 0.85
 PARTIAL_LOAD = MAX_LOAD  # idle slots are useful even at the 0.62 single-Qwen load
 MAX_WAITING_CAPTIONS = 2
 MAX_AHEAD = 3.0          # seconds of voice sent but not yet played
+# Seconds of voice the client must have before the thread does something else: a little more than that takes,
+# so that the voice never stops, and not much more, so that the caption does not wait for it.
+IN_HAND = {"token": 0.18, "recognition": 0.35, "preparation": 0.8}
+TURN = 0.25              # more of it where one phrase ends and the voice has to take up the next
 DROP_AFTER = 3.0         # a sentence not started this long after its original is dropped (B4)
 QUIET_AFTER = 30.0       # a viewer without speech for this long costs nothing (left connected, video paused)
 RTF_AGE = 600.0          # older speed samples say nothing about now
@@ -36,10 +40,12 @@ class Lane:
     speech: deque = field(default_factory=deque)
     active: object = None            # running TTS generator
     partial: object = None
+    preparation: object = None       # reading the next prompt in advance
     early: object = None             # recognition started before the pause is long enough to be the end
     recognized: tuple | None = None  # its result; only the MLX thread touches it
     generated: float = 0.0           # seconds of voice produced; only the MLX thread adds to it
     played: float = 0.0              # seconds the client reported as played
+    until: float = 0.0               # when the client will have played all it was sent, as far as we can tell
     voice: str | None = None
     heard: float = 0.0               # when it joined or last had something to caption
     draining: bool = False           # voice is ending: the current sentence is still finished
@@ -127,14 +133,14 @@ class Scheduler:
         with self.cond:
             lane.captions.clear()
             lane.speech.clear()
-            lane.partial = lane.early = None
+            lane.partial = lane.early = lane.preparation = None
             if lane.active is not None:
                 # Its generator holds MLX arrays. Dropping the last reference here would free them on
                 # this thread, so the MLX thread gets it to close.
                 self.control.append(lane.active.close)
                 self.cond.notify()
             lane.active = None
-            lane.generated = lane.played = 0.0
+            lane.generated = lane.played = lane.until = 0.0
 
     def put_caption(self, lane: Lane, job, limit: int = MAX_WAITING_CAPTIONS) -> object | None:
         """Returns the oldest waiting job if it had to be dropped."""
@@ -151,6 +157,12 @@ class Scheduler:
         with self.cond:
             lane.early = job
             self.cond.notify()
+
+    def put_ahead(self, lane: Lane, job, again: bool = False) -> None:
+        with self.cond:
+            if lane in self.lanes and not (again and lane.preparation):
+                lane.preparation = job
+                self.cond.notify()
 
     def put_partial(self, lane: Lane, job) -> bool:
         with self.cond:
@@ -187,6 +199,7 @@ class Scheduler:
             if lane.active is not job:
                 return False
             lane.generated += seconds
+            lane.until = max(lane.until, self.clock()) + seconds
             return True
 
     def add_played(self, lane: Lane, seconds: float) -> None:
@@ -198,6 +211,26 @@ class Scheduler:
         with self.cond:
             self.stopped = True
             self.cond.notify_all()
+
+    def urgent_speech(self, before: str):
+        """(lane, job) of a voice that could begin right now, or would fall silent during that step."""
+        with self.cond:
+            now = self.clock()
+
+            def urgent(l: Lane) -> bool:
+                job = l.active or (l.speech[0] if l.speech else None)
+                return (job is not None and job.ready and l.ahead < MAX_AHEAD
+                        and l.until - now < IN_HAND[before] + TURN * job.turning)
+
+            lane = self._rotate(self.voices, urgent)
+            if lane and lane.active is None:
+                lane.active = lane.speech.popleft()
+            return (lane, lane.active) if lane else None
+
+    def waiting(self) -> bool:
+        """Is there anything more urgent than getting ready for the next sentence?"""
+        with self.cond:
+            return bool(self.control or any(l.captions or l.early for l in self.lanes))
 
     def _rotate(self, order: list[Lane], ready) -> Lane | None:
         for lane in order:
@@ -215,6 +248,9 @@ class Scheduler:
         if lane := next((l for l in self.lanes if l.early), None):
             job, lane.early = lane.early, None
             return ("early", lane, job)
+        if lane := next((l for l in self.lanes if l.preparation), None):
+            job, lane.preparation = lane.preparation, None
+            return ("ahead", lane, job)
         if lane := self._rotate(self.voices, lambda l: (l.active or l.speech) and l.ahead < MAX_AHEAD):
             if lane.active is None:
                 lane.active = lane.speech.popleft()

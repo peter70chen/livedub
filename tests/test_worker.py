@@ -101,7 +101,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         c = Client(self.b, 1)
         await self.b.ready(c)
         c.feed(np.concatenate([tone(0.4), tone(0.13, 0)]))
-        await self.b.until(lambda: self.b.engine.calls)
+        await self.b.until(lambda: any(x[0] == "asr" for x in self.b.engine.calls))
         c.feed(np.concatenate([tone(0.2), tone(0.5, 0)]))
         await self.b.until(lambda: c.of("caption.final"))
         self.assertEqual(c.of("caption.final")[0]["text"], "譯：The first half and the rest.")

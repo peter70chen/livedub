@@ -1,4 +1,4 @@
-"""The 14 GiB bound: reservations, the 50 ms watch, peaks between readings, a second VM."""
+"""The 16 GiB bound: reservations, the 50 ms watch, peaks between readings, a second VM."""
 import subprocess
 import sys
 import textwrap
@@ -20,30 +20,30 @@ class Meter:
 
 class BudgetTests(unittest.TestCase):
     def test_room_is_booked_before_anything_is_loaded(self):
-        m = Meter(1.0); b = Budget(m)
-        self.assertTrue(b.reserve("mt"))                      # 1.0 + 7.8
-        self.assertTrue(b.reserve("qwen"))                    # + 3.5 = 12.3, nothing allocated yet
+        m = Meter(3.0); b = Budget(m)
+        self.assertTrue(b.reserve("mt"))                      # 3.0 + 7.8
+        self.assertTrue(b.reserve("qwen"))                    # + 3.5 = 14.3, nothing allocated yet
         self.assertFalse(b.reserve("mt_8bit"))
         self.assertFalse(b.fits(2.0))
         b.done("qwen")
         self.assertTrue(b.fits(2.0))
 
     def test_growth_while_loading_is_not_counted_twice(self):
-        m = Meter(1.0); b = Budget(m)
+        m = Meter(3.0); b = Budget(m)
         b.reserve("mt"); b.begin("mt")
-        m.gib = 8.0                                           # 7.0 of 7.8 has arrived
-        self.assertTrue(b.reserve("qwen"))                    # 8.0 + 0.8 + 3.5 + 0.8
-        m.gib = 8.5; b.done("mt")
+        m.gib = 10.0                                          # 7.0 of 7.8 has arrived
+        self.assertTrue(b.reserve("qwen"))                    # 10.0 + 0.8 + 3.5 + 0.8
+        m.gib = 10.5; b.done("mt")
         b.begin("qwen")
-        m.gib = 11.9; b.done("qwen")
+        m.gib = 13.9; b.done("qwen")
         self.assertTrue(b.fits(0.8))
-        m.gib = 13.6
+        m.gib = 15.6
         self.assertFalse(b.fits(0.8))
 
     def test_loading_checks_again(self):
-        m = Meter(5.0); b = Budget(m)
+        m = Meter(7.0); b = Budget(m)
         self.assertTrue(b.reserve("qwen"))
-        m.gib = 11.0                                          # something else grew meanwhile
+        m.gib = 13.0                                          # something else grew meanwhile
         with self.assertRaises(OutOfBudget):
             b.begin("qwen")
         self.assertTrue(b.fits(2.5))                          # the booking is gone
@@ -59,10 +59,10 @@ class WatchTests(unittest.TestCase):
         return n, over
 
     def test_first_reading_above_the_cap_acts(self):
-        self.assertEqual(self.readings(8, 13.9, 14.0, 13), (4, []))
-        n, over = self.readings(8, 14.1, 8, 8)                # a spike of a single reading
+        self.assertEqual(self.readings(8, 15.9, 16.0, 13), (4, []))
+        n, over = self.readings(8, 16.1, 8, 8)                # a spike of a single reading
         self.assertEqual((n, len(over)), (1, 1))
-        n, over = self.readings(8, 9, 14.1, 14.1, 14.1)       # sustained: no ten chances
+        n, over = self.readings(8, 9, 16.1, 16.1, 16.1)       # sustained: no ten chances
         self.assertEqual((n, len(over)), (2, 1))
 
     def test_speaking_with_the_default_models_stays_below_the_unload_line(self):
@@ -74,14 +74,14 @@ class WatchTests(unittest.TestCase):
         mac = FakeMac(); now = [0.0]
         g = Guard(mac, pids=lambda: [1], clock=lambda: now[0])
         self.assertFalse(g.poll().fatal)
-        mac.fp, now[0] = int(14.1 * GIB), 1.0
+        mac.fp, now[0] = int(16.1 * GIB), 1.0
         self.assertTrue(g.poll().fatal)
 
     def test_peak_between_two_readings_is_corrected_once(self):
         mac = FakeMac(); now = [0.0]
         g = Guard(mac, pids=lambda: [1], clock=lambda: now[0])
         g.poll()
-        mac.top, now[0] = int(14.3 * GIB), 1.0                # already gone, only the kernel saw it
+        mac.top, now[0] = int(16.3 * GIB), 1.0                # already gone, only the kernel saw it
         r = g.poll()
         self.assertEqual((r.reason, r.unload, r.fatal), ("memory", True, False))
         for now[0] in range(2, 14):
@@ -91,7 +91,7 @@ class WatchTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "darwin", "reads the macOS kernel's accounting")
 class RealMemoryTests(unittest.TestCase):
-    """Real allocations against a cap just above this process, so that the test needs 300 MB, not 14 GiB."""
+    """Real allocations against a cap just above this process, so that the test needs 300 MB, not 16 GiB."""
     HEAD = """
         import os, sys, time, numpy as np
         from server.guard import Guard, Mac
@@ -167,7 +167,7 @@ class WorkerBudgetTests(unittest.IsolatedAsyncioTestCase):
         return self.b
 
     async def test_no_admission_without_room_for_the_models(self):
-        b = await self.bench(6.0)
+        b = await self.bench(8.0)
         c = Client(b, 1); c.start()
         self.assertEqual((c.events[0]["code"], c.events[0]["reason"]), ("busy", "memory"))
 
@@ -175,7 +175,7 @@ class WorkerBudgetTests(unittest.IsolatedAsyncioTestCase):
         b = await self.bench(0.5)
         a = Client(b, 1); await b.ready(a)
         a.send(type="session.stop", sid=a.sid, epoch=1)
-        self.m.gib = 10.5
+        self.m.gib = 12.5
         c = Client(b, 2); await b.ready(c, mode="voice", voice="qwen")
         self.assertEqual(c.of("voice.unavailable")[0]["reason"], "memory")
         self.assertFalse([x for x in b.engine.calls if x[0] == "load_voice"])
@@ -189,7 +189,7 @@ class WorkerBudgetTests(unittest.IsolatedAsyncioTestCase):
         c = Client(b, 1); await b.ready(c, mode="voice", voice="kokoro")
         c.feed(np.concatenate([tone(1), tone(0.8, 0)]))
         await b.until(lambda: c.of("tts.begin"))
-        self.m.gib = 13.4                                     # a caption fits, a new sentence does not
+        self.m.gib = 15.4                                     # a caption fits, a new sentence does not
         c.feed(np.concatenate([tone(1), tone(0.8, 0)]))
         await b.until(lambda: c.of("tts.cancel"))
         self.assertEqual(c.of("tts.end")[0]["samples"], 5 * int(24000 * 0.32))
@@ -197,7 +197,7 @@ class WorkerBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(c.of("caption.final")), 2)
         calls = [x[0] for x in b.engine.calls]
         self.assertLess(calls.index("trim"), calls.index("unload_voice"))
-        self.m.gib = 13.8
+        self.m.gib = 15.8
         c.feed(np.concatenate([tone(1), tone(0.8, 0)]))
         await b.until(lambda: c.of("segment.rejected"))
         self.assertEqual(c.of("segment.rejected")[0]["code"], "memory")
