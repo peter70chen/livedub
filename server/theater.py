@@ -26,6 +26,7 @@ from . import numcheck
 from .captions import MERGE_GAP, _END, join, split_tail
 from .engine import LANGUAGES, looks_hallucinated
 from .taiwan import RejectedText
+from .topic import Topic
 from .vad import RATE, Segmenter, Tuning
 
 AHEAD, VOICE_AHEAD = 30.0, 25.0      # seconds prepared in front of the viewer
@@ -325,6 +326,7 @@ class YouTube:
     def __init__(self, id: str, folder: Path, root: Path, height: int = 1080):
         self.id, self.folder, self.root, self.height = id, folder, root, height
         self.title, self.duration, self.language = "", 0.0, None
+        self.info = {}
         self.direct: dict | None = None
         self.sound: dict | None = None
         self.file: Path | None = None
@@ -339,6 +341,7 @@ class YouTube:
         self.title, self.duration = str(info.get("title") or "")[:200], float(info.get("duration") or 0)
         language = str(info.get("language") or "").split("-")[0]
         self.language = language if language in LANGUAGES else None
+        self.info = info
         self.direct, self.sound = choose(info, 720)
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder / "info.json").write_bytes(out)
@@ -452,6 +455,7 @@ class Job:
         self.breaks, self.broke_at = 0, -1e9     # interruptions in a row at about the same moment
         self._beat()
         self.language = None if self.source == "auto" else self.source
+        self.topic = Topic()
         self.heard: list[str] = []
         self.wake = asyncio.Event()
         self.tasks: list[asyncio.Task] = []
@@ -483,6 +487,7 @@ class Job:
         self.tasks.append(asyncio.create_task(self._warm()))
         await self.media.resolve()
         self.language = self.language or self.media.language
+        self.topic = Topic.from_info(getattr(self.media, "info", {}))
         self.state = "preparing"
         fetch = asyncio.create_task(self._fetch())
         self.tasks.append(fetch)
@@ -760,11 +765,12 @@ class Job:
         await self._translate(run, t.text, self._language(None, 0), t.start, t.end)
 
     async def _translate(self, run: Run, text: str, source: str, start: float, end: float) -> None:
-        prompt, context = text, tuple(run.context)
+        original = self.topic.correct(text, source)
+        prompt, context = original, tuple(run.context)
         first_zh = None
 
         def steps():
-            return self.worker.engine.translate(prompt, source, context, self.id)
+            return self.worker.engine.translate(prompt, source, context, self.id, hint=self.topic.hint)
             yield
 
         # Schedule each attempt separately so live captions still take priority.
@@ -786,11 +792,11 @@ class Job:
                     return
                 first_zh = zh
                 self.worker.count("theater_num_mismatch")
-                prompt = numcheck.normalize_magnitudes(text)
+                prompt = numcheck.normalize_magnitudes(original)
             context = ()
 
         self.timeline.add(start, end, text, zh)
-        run.context.append((text, zh))
+        run.context.append((original, zh))
         if len(run.context) > CONTEXT:  # as in Session.remember, preserve the prefix on append
             del run.context[:-2]
 

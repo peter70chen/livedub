@@ -147,8 +147,8 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
     async def test_number_retry_normalizes_only_the_prompt(self):
         j, run = await self.translated("1萬顆", "十萬顆")
         self.assertEqual(self.b.engine.translate.call_args_list, [
-            mock.call("100,000 chips", "en", (("Before.", "之前。"),), "j"),
-            mock.call("10萬 chips", "en", (), "j")])
+            mock.call("100,000 chips", "en", (("Before.", "之前。"),), "j", hint=""),
+            mock.call("10萬 chips", "en", (), "j", hint="")])
         self.assertEqual(self.b.worker.counters["theater_num_mismatch"], 1)
         self.assertEqual(j.timeline.cues[0].zh, "十萬顆")
         self.assertEqual(run.context[-1], ("100,000 chips", "十萬顆"))
@@ -161,7 +161,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejected_retry_can_recover(self):
         j, run = await self.translated(theater.RejectedText("empty"), "10萬顆")
-        self.b.engine.translate.assert_called_with("100,000 chips", "en", (), "j")
+        self.b.engine.translate.assert_called_with("100,000 chips", "en", (), "j", hint="")
         self.assertEqual(self.b.worker.counters["theater_rejected_empty"], 1)
         self.assertEqual(run.context[-1], ("100,000 chips", "10萬顆"))
 

@@ -158,7 +158,7 @@ class Engine:
         if not isinstance(ids[0], int):
             raise RuntimeError("chat template did not return token ids")
         text = self.tok.decode(ids)
-        if "(zh-TW)" not in text or text.count("<bos>") != 1:
+        if STYLE.strip() not in text or "(zh-TW)" not in text or text.count("<bos>") != 1:
             raise RuntimeError("unexpected TranslateGemma template")
         self.recognize(np.zeros(8000, np.float32), "en")  # compile kernels
         self.translate("Hello.", "en")
@@ -197,7 +197,7 @@ class Engine:
         name, text = self.asr.extract_language(text)
         return text.strip(), CODES.get(name or "")
 
-    def _prompt(self, text: str, source: str, context=()) -> list[int]:
+    def _prompt(self, text: str, source: str, context=(), hint: str = "") -> list[int]:
         """`context`: earlier (original, translation) pairs. They become earlier turns of the same
         conversation, so pronouns, subjects and wording carry over."""
         messages = []
@@ -212,6 +212,8 @@ class Engine:
         # Modify the instruction, never the delimited source text. The template
         # already contains BOS, so encoding must not insert a second one.
         prompt = re.sub(r"(cultural sensitivities\.\n)(?=Produce only the )", lambda m: m[1] + STYLE, prompt)
+        if hint:
+            prompt = prompt.replace(STYLE, STYLE + hint, 1)
         return self.tok.encode(prompt, add_special_tokens=False)
 
     def _prefix(self, who) -> Prefix:
@@ -238,7 +240,7 @@ class Engine:
             prefix.note(step)
             yield
 
-    def translating(self, text: str, source: str, context=(), who=None) -> Iterator[str]:
+    def translating(self, text: str, source: str, context=(), who=None, hint: str = "") -> Iterator[str]:
         """The translation in pieces, as the model writes it. Give all of it to `finish`."""
         self._check_thread()
         text = clean_source(text)
@@ -247,7 +249,7 @@ class Engine:
         if source == "zh":
             yield text
             return
-        ids, prefix = self._prompt(text, source, context), self._prefix(who)
+        ids, prefix = self._prompt(text, source, context, hint), self._prefix(who)
         read, written, reason = prefix.keep(ids), [], None
         stream = self._stream(self.mt, self.tok, prompt=read, prompt_cache=prefix.cache,
                               max_tokens=max(64, min(320, 3 * len(text))), sampler=self._greedy,
@@ -269,8 +271,8 @@ class Engine:
         """Raises RejectedText when this is no trustworthy Taiwan Chinese."""
         return self.taiwan.to_taiwan(drop_glosses(raw, text))
 
-    def translate(self, text: str, source: str, context=(), who=None) -> str:
-        return self.finish("".join(self.translating(text, source, context, who)), text)
+    def translate(self, text: str, source: str, context=(), who=None, hint: str = "") -> str:
+        return self.finish("".join(self.translating(text, source, context, who, hint)), text)
 
     def phraser(self) -> Phraser:
         """Between words only for the natural voices, which go on in the same breath."""

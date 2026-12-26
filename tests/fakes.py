@@ -55,7 +55,7 @@ class FakeEngine:
     def prepare(self, source, context=(), who=None):
         self._on_thread(); self.calls.append(("prepare", source, context)); yield
 
-    def translating(self, text, source, context=(), who=None):
+    def translating(self, text, source, context=(), who=None, hint=""):
         self._on_thread()
         self.calls.append(("mt", text, source)); self.contexts.append(context)
         out = self.written.get(text) or [f"譯：{text}"]
@@ -65,7 +65,7 @@ class FakeEngine:
             yield new
 
     def finish(self, raw, text): return raw
-    def translate(self, *a): return "".join(self.translating(*a))
+    def translate(self, *a, **kw): return "".join(self.translating(*a, **kw))
     def phraser(self): return Phraser()
 
     def speak(self, text):
