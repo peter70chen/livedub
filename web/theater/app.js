@@ -447,6 +447,9 @@ $("original").addEventListener("input", change(e => ({ original: Number(e.target
 $("dub").addEventListener("input", change(e => ({ dub: Number(e.target.value) })));
 $("source").addEventListener("change", change(e => ({ source: e.target.value })));
 $("voice").addEventListener("change", change(e => ({ voice: e.target.value })));
+for (const id of ["source", "voice"]) $(id).addEventListener("change", () => {     // the server uses them for shared videos
+  if (canNotify() && Notification.permission === "granted") subscribe(false).catch(() => {});
+});
 $("duck").addEventListener("click", change(() => ({ duck: !prefs.duck })));
 for (const b of document.querySelectorAll(".fontsize button")) {
   b.addEventListener("click", change(() => ({ size: SIZES[sizeIndex() + Number(b.dataset.step)]?.[0] ?? prefs.size })));
@@ -519,7 +522,7 @@ async function subscribe(create) {
   const key = bytes((await api("push/key")).key), old = sub && new Uint8Array(sub.options.applicationServerKey || []);
   if (old && String(old) !== String(key)) { await sub.unsubscribe(); sub = null; }        // the server has new keys
   sub ||= await push.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-  await api("push/subscribe", sub.toJSON());
+  await api("push/subscribe", { ...sub.toJSON(), source: prefs.source, voice: prefs.voice });
   return true;
 }
 

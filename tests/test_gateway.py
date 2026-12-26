@@ -320,6 +320,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200)
         self.assertEqual([s["endpoint"] for subs in self.g.push.devices.values() for s in subs], [other["endpoint"]])
 
+    async def test_a_shared_video_uses_what_the_device_last_chose(self):
+        await self.sign_in(self.http, tier="owner")
+        await self.http.post("/api/v1/push/subscribe", json={**browser()[0], "source": "ja", "voice": "off"})
+        key = (await (await self.http.post("/api/v1/shortcut", json={})).json())["token"]
+        with mock.patch.object(Push, "send", mock.AsyncMock(return_value=[])):
+            r = await self.other.post("/api/v1/cast", json={"url": URL}, headers={"Authorization": f"Bearer {key}"})
+            job = self.g.jobs[(await r.json())["job"]]
+        self.assertEqual((job.source, job.voice), ("ja", "off"))
+        await self.http.post("/api/v1/push/subscribe", json={**browser()[0], "source": "xx", "voice": ["x"]})
+        self.assertEqual(self.g.push.settings(next(iter(self.g.push.devices))), {})
+
     async def test_push_needs_a_viewer_and_a_real_push_service(self):
         sub, _ = browser()
         r = await self.http.get("/api/v1/push/key")

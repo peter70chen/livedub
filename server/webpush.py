@@ -65,12 +65,17 @@ class Push:
         self.devices = {d: s for d, s in self.devices.items() if s}
         write_private(self.path, json.dumps(self.devices, indent=1).encode())
 
-    def subscribe(self, device: str, body: dict) -> None:
-        new = subscription(body)
+    def subscribe(self, device: str, body: dict, settings: dict | None = None) -> None:
+        new = {**subscription(body), **(settings or {})}
         for d, subs in self.devices.items():       # one browser belongs to one device, the latest
             self.devices[d] = [s for s in subs if s["endpoint"] != new["endpoint"]]
         self.devices[device] = [*self.devices.get(device, []), new][-PER_DEVICE:]
         self._save()
+
+    def settings(self, device: str) -> dict:
+        """The language and voice that device last chose, for a video that arrives without them."""
+        last = (self.devices.get(device) or [{}])[-1]
+        return {k: last[k] for k in ("source", "voice") if k in last}
 
     def unsubscribe(self, device: str, endpoint: str | None = None) -> None:
         """Without an endpoint: all of them."""

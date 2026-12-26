@@ -242,7 +242,10 @@ class Gateway:
 
     async def push_subscribe(self, request: web.Request) -> web.Response:
         i = self._invite(request)
-        self.push.subscribe(i.id, await self._body(request))
+        body = await self._body(request)
+        settings = {k: body[k] for k, known in (("source", ("auto", *LANGUAGES)), ("voice", ("off", *MAX_VOICE)))
+                    if body.get(k) in tuple(known)}
+        self.push.subscribe(i.id, body, settings)
         return web.json_response({}, status=201)
 
     async def push_unsubscribe(self, request: web.Request) -> web.Response:
@@ -346,7 +349,7 @@ class Gateway:
     async def submit_cast(self, request: web.Request) -> web.Response:
         """From the share sheet. The page on the same device finds it when it comes to the front."""
         i = self._invite(request, cast=True)
-        job = self._submit(i, await self._body(request))
+        job = self._submit(i, {**self.push.settings(i.id), **await self._body(request)})   # the Shortcut sends the address
         self.cast[i.id] = job.id
         # Tapping the notification opens this: the job if it is still there, otherwise the video anew.
         url = f"/theater?url={quote('https://youtu.be/' + job.media.id, safe='')}&job={job.id}"
