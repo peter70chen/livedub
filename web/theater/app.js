@@ -1,4 +1,4 @@
-import { captionAt, clock, indexAt, merge, mustWait, place, preparing, toLoad } from "./sync.js?v=20261226d";
+import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226e";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -39,6 +39,40 @@ async function api(path, data, method = data ? "POST" : "GET") {
 function screen(name) {
   body.dataset.screen = name;
   $("new").hidden = name !== "player";
+  if (name === "open") recent();
+}
+
+// -- watched on this device. It stays in this browser: the server is never told and nobody else sees it ------------
+const RECENT_KEY = "livedub.recent.v1";
+let noted = "";                        // job and title that are in the list already
+
+function stored() {
+  try { return recall(localStorage.getItem(RECENT_KEY)); } catch { return []; }          // private browsing
+}
+
+function store(list) {
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch { /* full, or not allowed */ }
+}
+
+function note() {                      // only what YouTube has answered for, so that a wrong address is not kept
+  const key = `${job} ${info.title}`;
+  if (info.state === "resolving" || key === noted) return;
+  noted = key;
+  store(remember(stored(), info.video_id, info.title, Date.now()));
+}
+
+function recent(list = stored()) {
+  $("recent").hidden = !list.length;
+  $("recent-list").replaceChildren(...list.map(v => {
+    const li = document.createElement("li"), again = element("button", "", "again"), drop = element("button", "×", "forget");
+    again.type = drop.type = "button";
+    again.append(element("span", v.title || v.url));
+    again.addEventListener("click", () => { $("url").value = v.url; openVideo(v.url); });
+    drop.setAttribute("aria-label", `移除 ${v.title || v.url}`);
+    drop.addEventListener("click", () => { const rest = forget(stored(), v.id); store(rest); recent(rest); });
+    li.append(again, drop);
+    return li;
+  }));
 }
 
 function signedOut(error) {
@@ -228,6 +262,7 @@ async function sync() {
     rev = info.rev;
     received(info.cues);
     if (info.state === "error") return failed(info.error);
+    note();
     setVideo();
     status();
   } catch (e) {
@@ -311,6 +346,7 @@ function enter(id) {
 async function openVideo(url) {
   $("open-error").textContent = "";
   const button = $("open-form").querySelector("button");
+  if (button.disabled) return;                 // one video at a time, however often the list is tapped
   button.disabled = true;
   button.textContent = "請稍候…";
   try { enter((await api("theater/jobs", { url, source: prefs.source, voice: prefs.voice })).id); } catch (e) {
@@ -436,6 +472,8 @@ $("new").addEventListener("click", () => {
   api(`theater/jobs/${old}`, null, "DELETE").catch(() => {});
   screen("open");
 });
+
+$("recent-clear").addEventListener("click", () => { store([]); recent([]); });
 
 $("cast-url").textContent = location.origin + "/api/v1/cast";
 $("page-url").textContent = location.origin + "/theater";

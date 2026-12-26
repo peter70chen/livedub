@@ -1,7 +1,7 @@
 // node --test tests/theater_sync.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captionAt, clock, merge, mustWait, place, toLoad, preparing } from "../web/theater/sync.js";
+import { captionAt, clock, merge, mustWait, place, toLoad, preparing, RECENT, recall, remember, forget } from "../web/theater/sync.js";
 
 const cues = [{ id: 1, start: 10, end: 13, voice: true }, { id: 2, start: 14, end: 16, voice: true }, { id: 3, start: 40, end: 42, voice: true }];
 
@@ -57,4 +57,27 @@ test("the wait before playing names what is being done, and ends when the video 
   assert.equal(preparing(info("preparing", ["sd"], "off"), [{ voice: false }]), "即將完成");
   assert.equal(preparing(info("ready", []), [{ voice: true }]), "讀取影片中");
   assert.equal(preparing(info("ready"), [{ voice: true }]), null);
+});
+
+const A = "aaaaaaaaaaa", B = "bbbbbbbbbbb";
+
+test("watched videos: newest first, each once, and a known title stays", () => {
+  let list = remember(remember([], A, "", 1), B, "Bee", 2);
+  assert.deepEqual(list.map(e => [e.id, e.title]), [[B, "Bee"], [A, ""]]);
+  list = remember(list, A, "Ay", 3);
+  assert.deepEqual(list.map(e => [e.id, e.title, e.ts]), [[A, "Ay", 3], [B, "Bee", 2]]);
+  assert.equal(remember(list, A, "", 4)[0].title, "Ay");
+  assert.equal(list[0].url, `https://youtu.be/${A}`);
+  assert.deepEqual(forget(list, A).map(e => e.id), [B]);
+  assert.equal(remember(list, "../../x", "no", 5), list);
+});
+
+test("watched videos: no more than the limit, and damaged storage is an empty list", () => {
+  let list = [];
+  for (let i = 0; i < RECENT + 5; i++) list = remember(list, String(i).padStart(11, "0"), `v${i}`, i);
+  assert.equal(list.length, RECENT);
+  assert.equal(list[0].title, `v${RECENT + 4}`);
+  assert.deepEqual(recall(JSON.stringify(list)), list);
+  for (const text of [null, "", "{", "{}", "7", '[null, {"id": "short"}]']) assert.deepEqual(recall(text), []);
+  assert.equal(recall(JSON.stringify([{ id: A, title: "t", url: "javascript:alert(1)" }]))[0].url, `https://youtu.be/${A}`);
 });

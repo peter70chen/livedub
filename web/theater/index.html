@@ -12,8 +12,8 @@
 <link rel="manifest" href="/theater/manifest.json">
 <link rel="apple-touch-icon" href="/theater/icon-180.png">
 <link rel="icon" href="/theater/icon-192.png">
-<link rel="stylesheet" href="/theater/style.css?v=20261226d">
-<script type="module" src="/theater/app.js?v=20261226d"></script>
+<link rel="stylesheet" href="/theater/style.css?v=20261226e">
+<script type="module" src="/theater/app.js?v=20261226e"></script>
 </head>
 <body data-screen="loading">
 <header class="bar">
@@ -51,6 +51,10 @@
     <button class="main">開始</button>
   </form>
   <p class="error" id="open-error" role="alert"></p>
+  <section id="recent" aria-labelledby="recent-title" hidden>
+    <header><h2 id="recent-title">最近看過</h2><button type="button" id="recent-clear" class="quiet">清除</button></header>
+    <ul id="recent-list"></ul>
+  </section>
   <p class="account" id="account"></p>
 </section>
 

@@ -14,6 +14,28 @@ export function merge(cues, news) {
   return [...byId.values()].sort((a, b) => a.start - b.start || a.id - b.id);
 }
 
+// -- what has been watched on this device: a list in the browser's storage, newest first -------------------------------
+export const RECENT = 20;
+const videoId = /^[\w-]{11}$/;
+
+/** The stored text as a list; anything that is not one of our entries is dropped. */
+export function recall(text) {
+  try {
+    const list = JSON.parse(text);
+    return list.filter(e => e && videoId.test(e.id) && typeof e.title === "string")
+      .slice(0, RECENT).map(e => ({ id: e.id, url: `https://youtu.be/${e.id}`, title: e.title, ts: Number(e.ts) || 0 }));
+  } catch { return []; }
+}
+
+/** The video goes to the top, once. A title that is not known yet does not replace one that is. */
+export function remember(list, id, title, ts) {
+  if (!videoId.test(id)) return list;
+  const old = list.find(e => e.id === id);
+  return [{ id, url: `https://youtu.be/${id}`, title: title || old?.title || "", ts }, ...forget(list, id)].slice(0, RECENT);
+}
+
+export const forget = (list, id) => list.filter(e => e.id !== id);
+
 /** What a video that cannot be started yet is busy with; null once it can. `cues`: all that have arrived. */
 export function preparing(info, cues) {
   if (info?.state === "ready" && info.video.length) return null;

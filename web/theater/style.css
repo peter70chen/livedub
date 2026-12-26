@@ -30,6 +30,17 @@ code { font: 13px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; user-
 .card form { display: grid; gap: 14px; } #code { font-size: 22px; letter-spacing: .06em; text-align: center; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .row label { font-size: 14px; color: var(--dim); }
 .card p.error { color: var(--bad); min-height: 1.5em; }
+/* a long list scrolls here; the page itself has the height of the screen */
+[data-screen=open] #open { min-height: 0; overflow-y: auto; padding-bottom: calc(16px + var(--bottom)); scrollbar-width: none; }
+#recent header { display: flex; align-items: center; justify-content: space-between; }
+#recent h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--dim); }
+#recent header button { font-size: 14px; padding: 0 4px; }
+#recent ul { list-style: none; margin: 0; padding: 0; }
+#recent li { display: flex; align-items: center; border-top: 1px solid var(--line); }
+#recent li button { border: 0; border-radius: 0; background: none; }
+#recent .again { flex: 1; min-width: 0; padding: 8px 0; text-align: left; }
+#recent .again span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 15px; line-height: 1.4; }
+#recent .forget { flex: none; min-width: 44px; padding: 0; color: var(--dim); font-size: 20px; }
 
 /* one column: picture, large captions, transcript, controls within reach of the thumb */
 [data-screen=player] #player { display: flex; flex-direction: column; flex: 1; min-height: 0; }
