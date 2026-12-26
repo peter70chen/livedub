@@ -93,3 +93,9 @@ export function clock(t) {
   const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(t % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
+
+/** Whether to offer picture in picture. `webkit` is Safari's answer, undefined elsewhere; before there is a picture it
+ *  cannot tell, so the button stays. */
+export function pipOffered(readyState, webkit, enabled) {
+  return webkit === undefined ? Boolean(enabled) : readyState === 0 || webkit;
+}

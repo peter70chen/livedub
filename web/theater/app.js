@@ -1,4 +1,4 @@
-import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226i";
+import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261226j";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -376,15 +376,19 @@ function hold() {
   $("wait").hidden = !held;
 }
 
+function tick() {
+  if (ctx) speak();
+  show();
+  hold();
+}
+
 setInterval(() => {
   if (!job) return;
   if (!$("loading").hidden) {
     const waited = Math.floor((performance.now() - since) / 1000);
     $("loading-time").textContent = waited ? ` · ${waited} 秒` : "";
   }
-  if (ctx) speak();
-  show();
-  hold();
+  tick();
   $("toggle").textContent = video.paused && !held ? "▶" : "❚❚";
   if (document.activeElement !== $("seek") || video.paused === false) $("seek").value = video.currentTime;
   $("clock").textContent = `${clock(video.currentTime)} / ${clock(info?.duration || 0)}`;
@@ -409,11 +413,44 @@ $("wide").addEventListener("click", () => {
   body.classList.add(innerHeight > innerWidth ? "sideways" : "filled");
 });
 addEventListener("resize", () => body.classList.remove("sideways"));
-$("pip").hidden = !(document.pictureInPictureEnabled || video.webkitSupportsPresentationMode?.("picture-in-picture"));
-$("pip").addEventListener("click", () => {
-  if (video.requestPictureInPicture) video.requestPictureInPicture().catch(() => {});
-  else video.webkitSetPresentationMode("picture-in-picture");
+// Picture in picture. A failure is always said: a Home Screen app on the iPhone refuses it (WebKit bug 303885).
+const pip = $("pip");
+const webkitPip = () => video.webkitSupportsPresentationMode?.("picture-in-picture");
+const inPip = () => document.pictureInPictureElement === video || video.webkitPresentationMode === "picture-in-picture";
+// Hidden only where it cannot work. Safari answers for the device and the video, so it is asked again with each one.
+const offerPip = () => { pip.hidden = !pipOffered(video.readyState, webkitPip(), document.pictureInPictureEnabled); };
+for (const e of ["loadedmetadata", "emptied"]) video.addEventListener(e, offerPip);
+offerPip();
+
+let toastTimer = 0, pipTimer = 0;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 4000);
+}
+function pipFailed() {
+  clearTimeout(pipTimer);
+  if (!inPip()) toast(navigator.standalone ? "主畫面 App 開不了子母畫面（iOS 限制），請改用 Safari" : "無法開啟子母畫面，請再按一次");
+}
+
+pip.addEventListener("click", () => {          // nothing is awaited first: Safari wants the tap itself
+  clearTimeout(pipTimer);
+  if (inPip()) {
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    else video.webkitSetPresentationMode("inline");
+    return;
+  }
+  if (!begun || !video.readyState) return toast("開始播放後才能使用子母畫面");
+  try {
+    if (webkitPip()) video.webkitSetPresentationMode("picture-in-picture");
+    else video.requestPictureInPicture().catch(pipFailed);
+  } catch { return pipFailed(); }
+  pipTimer = setTimeout(pipFailed, 1500);      // some refuse without saying so
 });
+// The page is hidden while the small window is watched elsewhere, and its timers slow to once a second. The video's own
+// events do not, so they keep the voice and the captions on time.
+video.addEventListener("timeupdate", () => { if (job && document.hidden) tick(); });
 addEventListener("keydown", e => {
   if (!job || e.target.matches("input, select, button") || $("help").open) return;
   if (e.key === " ") { e.preventDefault(); toggle(); }
@@ -509,7 +546,7 @@ $("key").addEventListener("click", async () => {
 
 // -- notifications, and arriving from one ----------------------------------------------------------------------------
 const worker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226i", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226j", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
 const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));

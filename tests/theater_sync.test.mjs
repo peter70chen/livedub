@@ -1,7 +1,7 @@
 // node --test tests/theater_sync.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captionAt, clock, merge, mustWait, place, toLoad, preparing, RECENT, recall, remember, forget } from "../web/theater/sync.js";
+import { captionAt, clock, merge, mustWait, place, toLoad, preparing, RECENT, recall, remember, forget, pipOffered } from "../web/theater/sync.js";
 
 const cues = [{ id: 1, start: 10, end: 13, voice: true }, { id: 2, start: 14, end: 16, voice: true }, { id: 3, start: 40, end: 42, voice: true }];
 
@@ -80,4 +80,13 @@ test("watched videos: no more than the limit, and damaged storage is an empty li
   assert.deepEqual(recall(JSON.stringify(list)), list);
   for (const text of [null, "", "{", "{}", "7", '[null, {"id": "short"}]']) assert.deepEqual(recall(text), []);
   assert.equal(recall(JSON.stringify([{ id: A, title: "t", url: "javascript:alert(1)" }]))[0].url, `https://youtu.be/${A}`);
+});
+
+test("picture in picture is hidden only where it cannot work", () => {
+  assert.equal(pipOffered(0, undefined, true), true);        // Chrome, Edge
+  assert.equal(pipOffered(4, undefined, false), false);      // switched off
+  assert.equal(pipOffered(4, undefined, undefined), false);  // Firefox
+  assert.equal(pipOffered(4, true, true), true);             // Safari
+  assert.equal(pipOffered(0, false, true), true);            // Safari, no picture yet: cannot tell
+  assert.equal(pipOffered(4, false, true), false);           // iPhone Home Screen app
 });
