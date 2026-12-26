@@ -15,6 +15,7 @@ from .meijia import Meijia
 from .natural import NAMES as NATURAL, Natural
 from .phrases import Phraser
 from .taiwan import RejectedText, Taiwan, is_han
+from .tts_norm import normalize_for_tts
 
 GIB = 1024**3
 STYLE = "Use concise spoken Taiwan Mandarin (台灣繁體中文口語), with Taiwanese vocabulary. "
@@ -348,6 +349,8 @@ class Engine:
         None while the next one is not known yet; b"" is yielded then."""
         self._check_thread()
         phrases = iter([text]) if isinstance(text, str) else text
+        # Figures written out for the voice. Captions were sent before this and keep their digits.
+        phrases = (p and normalize_for_tts(p) for p in phrases)
         if self.voice == "meijia":
             try:
                 yield from pcm16(trim_silence(each(self._tts.stream, phrases)))

@@ -1,0 +1,78 @@
+import unittest
+from pathlib import Path
+
+from server.engine import Engine
+from server.phrases import Phraser
+from server.tts_norm import normalize_for_tts as say
+
+
+class NormTests(unittest.TestCase):
+    def check(self, cases):
+        for written, spoken in cases.items():
+            with self.subTest(written):
+                self.assertEqual(say(written), spoken)
+
+    def test_years_and_numbers(self):
+        self.check({"2026 年": "二零二六年", "1999年": "一九九九年", "2025–2026 年": "二零二五到二零二六年",
+                    "2026": "兩千零二十六", "1,200": "一千兩百", "10,000": "一萬", "12000": "一萬兩千", "20,000": "兩萬",
+                    "220,000": "二十二萬", "100000": "十萬", "1005": "一千零五", "100,000,005": "一億零五", "110": "一百一十",
+                    "3.14": "三點一四", "0.5": "零點五", "2 個": "兩個", "第 2 個": "第二個", "2 月": "二月", "-5 度": "負五度",
+                    "0912345678": "零九一二三四五六七八"})
+
+    def test_percentages(self):
+        self.check({"3.5%": "百分之三點五", "100%": "百分之一百", "-2.5%": "負百分之二點五", "+3%": "正百分之三",
+                    "漲了 3.5％。": "漲了百分之三點五。"})
+
+    def test_currency(self):
+        self.check({"$1,200": "一千兩百美元", "US$1,200": "一千兩百美元", "$100": "一百美元", "NT$500": "新台幣五百元",
+                    "$3.5B": "三十五億美元", "$3.5 billion": "三十五億美元", "$1.25B": "十二億五千萬美元",
+                    "$1,250 美元": "一千兩百五十美元", "$35 億": "三十五億美元", "$2M": "兩百萬美元", "€20": "二十歐元",
+                    "3 billion": "三十億", "$10–20": "十到二十美元"})
+
+    def test_ranges(self):
+        self.check({"10–20 分鐘": "十到二十分鐘", "10-20%": "百分之十到二十", "10%~20%": "百分之十到二十",
+                    "10~20 倍": "十到二十倍", "3-5 天": "三到五天", "~30 分鐘": "大約三十分鐘"})
+
+    def test_units(self):
+        self.check({"200ms": "兩百毫秒", "5 mg": "五毫克", "250mL": "兩百五十毫升", "10 ml": "十毫升", "42 km": "四十二公里",
+                    "37°C": "攝氏三十七度", "100 km/h": "每小時一百公里", "16 GB": "十六 GB", "10x": "十倍"})
+
+    def test_symbols(self):
+        self.check({"**重點**": "重點", "好了（）": "好了", "A/B 測試": "A 或 B 測試", "男生/女生": "男生 或 女生",
+                    "TCP/IP": "TCP/IP"})
+
+    def test_what_is_not_a_quantity_is_left_alone(self):
+        for text in ("GPT-4", "Q4", "H100", "5G", "4K", "3D", "COVID-19", "RTX 4090Ti", "10:30", "2026-12-26", "1.2.3",
+                     "24/7", "比數 3-2", "https://example.com/a/b", "GPU 和 AI", "今天天氣很好。", ""):
+            with self.subTest(text):
+                self.assertEqual(say(text), text)
+
+    def test_finance_and_ai_sentences(self):
+        self.check({
+            "NVIDIA 股價漲了 3.5%，達到 $1,250 美元，2026 年 Q4 營收成長 10–20%":
+                "NVIDIA 股價漲了百分之三點五，達到一千兩百五十美元，二零二六年 Q4 營收成長百分之十到二十",
+            "GPT-5 的訓練成本約 $500 million，延遲降到 200ms。": "GPT-5 的訓練成本約五億美元，延遲降到兩百毫秒。",
+        })
+
+    def test_phrases_never_part_a_figure_from_its_unit(self):
+        text = "營收成長了 10–20%，大約是 $3.5 billion 左右，都會在 2026 年完成。"
+        phraser = Phraser(lambda t: list(t))
+        parts = [p for c in text for p in phraser.feed(c)] + [phraser.rest()]
+        self.assertEqual("".join(say(p) for p in parts).replace(" ", ""), say(text).replace(" ", ""))
+
+
+class SpeakTests(unittest.TestCase):
+    def test_only_the_voice_gets_the_words_written_out(self):
+        heard = []
+
+        class Voice:
+            def stream(self, text):
+                heard.append(text)
+                return iter(())
+        engine = Engine(Path("/nonexistent"))
+        engine.voice, engine._tts = "meijia", Voice()
+        phrases = ["股價漲了 3.5%，", None, "達到 $1,250。"]
+        list(engine.speak(iter(phrases)))
+        list(engine.speak("2026 年"))
+        self.assertEqual(heard, ["股價漲了百分之三點五，", "達到一千兩百五十美元。", "二零二六年"])
+        self.assertEqual(phrases[0], "股價漲了 3.5%，")             # the caption's text is not touched
