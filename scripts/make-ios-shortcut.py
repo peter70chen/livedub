@@ -6,6 +6,8 @@ takes it after `shortcuts sign --mode anyone -i <this> -o <signed>` on a Mac. Th
     make-ios-shortcut.py -o out.shortcut --url https://example.ts.net:10000/theater
     make-ios-shortcut.py -o out.shortcut                 # the address in ../run/service.json
 """
+from __future__ import annotations
+
 import argparse
 import json
 import plistlib
