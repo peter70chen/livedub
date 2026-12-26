@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 from .engine import clean_source
 
 MAX_BYTES = 2 << 20
+SDH = re.compile(r"(?:\[[^\]]*\]|\([^)]*\)|（[^）]*）|【[^】]*】|[♪♫\s])+")
+MAX_GAP = 120
 STAMP = r"(?:\d{2,3}:)?[0-5]\d:[0-5]\d\.\d{3}"
 
 
@@ -74,7 +76,15 @@ def parse_vtt(raw: bytes, duration: float) -> list[Line]:
         lines.append(Line(start, end, text))
     if not lines:
         raise ValueError("empty")
-    return lines
+    # Validate the original timeline first. Only speech can justify skipping ASR.
+    speech = [line for line in lines if any(c.isalnum() for c in line.text) and not SDH.fullmatch(line.text)]
+    if not speech or speech[0].start > MAX_GAP or duration - speech[-1].end > min(duration * 0.15, MAX_GAP):
+        return []
+    if sum(line.end - line.start for line in speech) < duration * 0.25:
+        return []
+    if any(b.start - a.end > MAX_GAP for a, b in zip(speech, speech[1:])):
+        return []
+    return speech
 
 
 async def download(url: str) -> bytes:
