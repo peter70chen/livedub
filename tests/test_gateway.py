@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -7,14 +9,31 @@ from pathlib import Path
 from unittest import mock
 
 import aiohttp
+import http_ece
 import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from server.gateway import SUBPROTOCOL, Gateway
+from server.webpush import Push
 from tests.fakes import Bench, Client, FakeEngine, tone
 from tests.test_theater import ID, FakeMedia, talk
 
 URL = f"https://youtu.be/{ID}"
+
+
+def browser():
+    """A subscription as a browser makes it, and what it keeps to itself."""
+    private = ec.generate_private_key(ec.SECP256R1())
+    point = private.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    auth = os.urandom(16)
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()        # noqa: E731
+    return {"endpoint": "https://web.push.apple.com/abc", "keys": {"p256dh": b64(point), "auth": b64(auth)}}, (private, auth)
+
+
+def decrypt(body, keys):
+    return http_ece.decrypt(body, private_key=keys[0], auth_secret=keys[1], version="aes128gcm")
 
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -262,6 +281,71 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('attachment; filename="LiveDub.shortcut"', r.headers["Content-Disposition"])
         self.assertEqual((await self.http.head("/theater/livedub.shortcut")).status, 200)
         self.assertEqual((await self.http.get("/theater/service.json")).status, 404)
+
+    async def test_a_shared_video_is_announced_to_the_device_that_shared_it(self):
+        await self.sign_in(self.http, tier="owner")
+        await self.sign_in(self.other, tier="owner")
+        sent = []
+
+        async def post(http, endpoint, headers, body):
+            sent.append((endpoint, headers, body))
+            return 410 if endpoint.endswith("gone") else 201
+
+        sub, keys = browser()
+        gone = {**sub, "endpoint": sub["endpoint"] + "gone"}
+        for s in (gone, sub):
+            self.assertEqual((await self.http.post("/api/v1/push/subscribe", json=s)).status, 201)
+        other = {**sub, "endpoint": "https://fcm.googleapis.com/fcm/send/other"}
+        self.assertEqual((await self.other.post("/api/v1/push/subscribe", json=other)).status, 201)
+        self.assertEqual((self.g.root / "run/push.json").stat().st_mode & 0o777, 0o600)
+
+        key = (await (await self.http.post("/api/v1/shortcut", json={})).json())["token"]
+        async with aiohttp.ClientSession() as s:             # as the Shortcut: no cookie, no Origin
+            with mock.patch.object(Push, "_post", staticmethod(post)):
+                r = await s.post(self.http.make_url("/api/v1/cast"), json={"url": f"看這個 {URL}"},
+                                 headers={"Authorization": f"Bearer {key}"})
+                job = (await r.json())["job"]
+                await asyncio.gather(*self.g._sending)
+        self.assertEqual([e for e, *_ in sent], [gone["endpoint"], sub["endpoint"]])
+        self.assertEqual(json.loads(decrypt(sent[1][2], keys)), {"url": f"/theater?url=https%3A%2F%2Fyoutu.be%2F{ID}&job={job}"})
+        self.assertEqual((sent[1][1]["Content-Encoding"], sent[1][1]["TTL"]), ("aes128gcm", "600"))
+        self.assertTrue(sent[1][1]["Authorization"].startswith("vapid t="))
+        saved = json.loads((self.g.root / "run/push.json").read_text())
+        self.assertEqual(sorted(s["endpoint"] for subs in saved.values() for s in subs), sorted([sub["endpoint"], other["endpoint"]]))
+
+        r = await self.http.delete("/api/v1/push/subscribe", json={"endpoint": sub["endpoint"]})
+        self.assertEqual(r.status, 200)
+        self.assertEqual([s["endpoint"] for subs in self.g.push.devices.values() for s in subs], [other["endpoint"]])
+
+    async def test_push_needs_a_viewer_and_a_real_push_service(self):
+        sub, _ = browser()
+        r = await self.http.get("/api/v1/push/key")
+        key = (await r.json())["key"]
+        self.assertEqual((r.status, len(key)), (200, 87))
+        self.assertEqual((await (await self.http.get("/api/v1/push/key")).json())["key"], key)      # kept
+        self.assertEqual((self.g.root / "run/vapid.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((await self.http.post("/api/v1/push/subscribe", json=sub)).status, 401)
+        await self.sign_in(self.http)
+        for bad in ("http://web.push.apple.com/x", "https://127.0.0.1/x", "https://web.push.apple.com.evil.example/x",
+                    "https://web.push.apple.com@127.0.0.1/x", "https://web.push.apple.com:8445/x", "https://evilpush.apple.com/x"):
+            self.assertEqual((await self.http.post("/api/v1/push/subscribe", json={**sub, "endpoint": bad})).status, 400, bad)
+        for keys in (None, "x", {"p256dh": "AAAA", "auth": "AAAA"}):
+            self.assertEqual((await self.http.post("/api/v1/push/subscribe", json={**sub, "keys": keys})).status, 400)
+        r = await self.http.post("/api/v1/push/subscribe", json=sub, headers={"Origin": "https://evil.example"})
+        self.assertEqual(r.status, 403)
+        self.assertEqual(self.g.push.devices, {})
+
+    async def test_a_revoked_invitation_is_no_longer_notified(self):
+        code = (await self.invite())["code"]
+        await self.http.post("/api/v1/pair", json={"invite_code": code})
+        await self.http.post("/api/v1/push/subscribe", json=browser()[0])
+        self.assertTrue(self.g.push.devices)
+        await self.admin.delete("/invites/" + code)
+        self.assertEqual(self.g.push.devices, {})
+
+    async def test_service_worker_may_cover_the_page(self):
+        r = await self.http.get("/theater/sw.js?v=1")
+        self.assertEqual((r.status, r.headers["Service-Worker-Allowed"], r.content_type.split("/")[1]), (200, "/theater", "javascript"))
 
     async def test_page_is_an_installable_app(self):
         page = await (await self.http.get("/theater")).text()

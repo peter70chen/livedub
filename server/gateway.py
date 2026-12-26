@@ -18,6 +18,7 @@ from . import wire
 from .invites import GUEST, OWNER, Invite, InviteStore, Refused
 from .scheduler import MAX_VOICE
 from .theater import LANGUAGES, Job, YouTube, missing_tools, video_id
+from .webpush import Push
 
 BASE = 1 << 31                       # connection numbers of the relay stay below this
 SUBPROTOCOL = "yt-translate.v1"
@@ -74,6 +75,8 @@ class Gateway:
         self.remotes: dict[int, Remote] = {}
         self.jobs: dict[str, Job] = {}
         self.cast: dict[str, str] = {}           # device -> the video it was sent last
+        self.push = Push(self.root / "run", self.public_url)
+        self._sending: set[asyncio.Task] = set()
         self._next = BASE
         self._closing: set[asyncio.Task] = set()
         self.http: aiohttp.ClientSession | None = None
@@ -116,6 +119,8 @@ class Gateway:
     async def _http(self, app):
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=30))
         yield
+        for t in self._sending:
+            t.cancel()
         for id in list(self.jobs):
             self.remove(id)
         await asyncio.gather(*self._closing, return_exceptions=True)
@@ -136,6 +141,8 @@ class Gateway:
             web.post("/api/v1/pair", self.pair), web.post("/api/v1/login", self.login),
             web.get("/api/v1/me", self.me), web.post("/api/v1/logout", self.logout),
             web.post("/api/v1/shortcut", self.shortcut),
+            web.get("/api/v1/push/key", self.push_key),
+            web.post("/api/v1/push/subscribe", self.push_subscribe), web.delete("/api/v1/push/subscribe", self.push_unsubscribe),
             web.post("/api/v1/cast", self.submit_cast), web.get("/api/v1/cast", self.latest_cast),
             web.post("/api/v1/theater/jobs", self.submit), web.get(job, self.status), web.delete(job, self.delete),
             web.post(job + "/sync", self.sync), web.get(job + "/cues.json", self.cues), web.get(job + "/captions.vtt", self.vtt),
@@ -227,6 +234,29 @@ class Gateway:
         """A key for the iOS Shortcut. It can submit a video and nothing else."""
         return web.json_response({"token": self.store.cast_token(self._invite(request))})
 
+    async def push_key(self, request: web.Request) -> web.Response:
+        try:
+            return web.json_response({"key": self.push.public_key()})       # public by its nature
+        except ImportError:
+            return refuse(503, "push_unavailable")
+
+    async def push_subscribe(self, request: web.Request) -> web.Response:
+        i = self._invite(request)
+        self.push.subscribe(i.id, await self._body(request))
+        return web.json_response({}, status=201)
+
+    async def push_unsubscribe(self, request: web.Request) -> web.Response:
+        i = self._invite(request)
+        self.push.unsubscribe(i.id, str((await self._body(request)).get("endpoint") or "") or None)
+        return web.json_response({})
+
+    async def _notify(self, device: str, url: str) -> None:
+        try:
+            for status in await self.push.send(self.http, device, {"url": url}):
+                self.worker.count("push_sent" if 200 <= status < 300 else "push_failed")
+        except Exception:                        # noqa: BLE001 - the video is being prepared all the same
+            self.worker.count("push_failed")
+
     # -- pages ----------------------------------------------------------------
     async def _home(self, request: web.Request) -> web.Response:
         raise web.HTTPFound("/theater")
@@ -247,6 +277,8 @@ class Gateway:
         if name not in {p.name for p in WEB.iterdir()}:      # a name from the folder, never a path
             return refuse(404, "not_found")
         r = web.FileResponse(WEB / name, headers={"Cache-Control": "no-cache"})
+        if name == "sw.js":                      # the page is /theater, which /theater/ does not cover
+            r.headers["Service-Worker-Allowed"] = "/theater"
         if name == "manifest.json":
             r.content_type = "application/manifest+json"
         return r
@@ -316,6 +348,11 @@ class Gateway:
         i = self._invite(request, cast=True)
         job = self._submit(i, await self._body(request))
         self.cast[i.id] = job.id
+        # Tapping the notification opens this: the job if it is still there, otherwise the video anew.
+        url = f"/theater?url={quote('https://youtu.be/' + job.media.id, safe='')}&job={job.id}"
+        task = asyncio.create_task(self._notify(i.id, url))
+        self._sending.add(task)
+        task.add_done_callback(self._sending.discard)
         return web.json_response({"job": job.id, "video_id": job.media.id, "open": f"/theater#job={job.id}"}, status=201)
 
     async def latest_cast(self, request: web.Request) -> web.Response:
@@ -415,6 +452,7 @@ class Gateway:
             remote.put(kind, body)
 
     def _revoked(self, i: Invite, reason: str) -> None:
+        self.push.unsubscribe(i.id)
         code, why = REVOKED[reason]
         for conn, r in list(self.remotes.items()):
             if r.invite is i:

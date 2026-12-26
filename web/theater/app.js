@@ -1,4 +1,4 @@
-import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226h";
+import { captionAt, clock, forget, indexAt, merge, mustWait, place, preparing, recall, remember, toLoad } from "./sync.js?v=20261226i";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -77,6 +77,7 @@ function recent(list = stored()) {
 
 function signedOut(error) {
   leave();
+  shortcutKey = "";
   $("pair-error").textContent = error ? say(error) : "";
   screen("pair");
 }
@@ -477,38 +478,119 @@ $("url-clear").addEventListener("click", () => { $("url").value = ""; $("url").f
 $("recent-clear").addEventListener("click", () => { store([]); recent([]); });
 
 $("cast-url").textContent = location.origin + "/api/v1/cast";
-$("page-url").textContent = location.origin + "/theater";
+$("download-url").textContent = location.origin + "/theater/livedub.shortcut";
 $("help-open").addEventListener("click", () => {
   $("help").showModal();
+  notifications();
   // Only a server that has made and signed the file offers it
   fetch("/theater/livedub.shortcut", { method: "HEAD" }).then(r => { $("get-shortcut").hidden = !r.ok; }, () => {});
 });
 $("help-close").addEventListener("click", () => $("help").close());
+let shortcutKey = "";                  // only while the page is open: asking again would end the one in the shortcut
 $("key").addEventListener("click", async () => {
-  const out = $("key-value");
-  try { out.textContent = (await api("shortcut", {})).token; } catch (e) { out.textContent = e.status === 401 ? "請先輸入邀請碼" : say(e.message); }
-  out.hidden = false;
+  const note = $("key-note"), out = $("key-value");
+  const key = shortcutKey ? Promise.resolve(shortcutKey) : api("shortcut", {}).then(r => shortcutKey = r.token);
+  // Safari allows the clipboard only within the tap, so it is handed a promise before anything is awaited.
+  let copied;
+  try {
+    copied = navigator.clipboard.write([new ClipboardItem({ "text/plain": key.then(k => new Blob([k], { type: "text/plain" })) })]);
+  } catch {
+    copied = key.then(k => navigator.clipboard.writeText(k));
+  }
+  try {
+    out.textContent = await key;
+    out.hidden = false;
+  } catch (e) { note.textContent = e.status === 401 ? "請先輸入邀請碼" : say(e.message); return; }
+  note.textContent = await copied.then(() => "已複製 ✓", () => "請長按上面的金鑰複製");
 });
 
-let shared = "";                       // a video from the share sheet, kept while the invitation code is typed
+// -- notifications, and arriving from one ----------------------------------------------------------------------------
+const worker = "serviceWorker" in navigator
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261226i", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+
+async function subscribe(create) {
+  if (!await worker) throw new Error("push_unavailable");
+  const push = (await navigator.serviceWorker.ready).pushManager;
+  let sub = await push.getSubscription();
+  if (!sub && !create) return false;
+  const key = bytes((await api("push/key")).key), old = sub && new Uint8Array(sub.options.applicationServerKey || []);
+  if (old && String(old) !== String(key)) { await sub.unsubscribe(); sub = null; }        // the server has new keys
+  sub ||= await push.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api("push/subscribe", sub.toJSON());
+  return true;
+}
+
+function notified(on, note = "") {
+  $("notify").textContent = on ? "已開啟通知 ✓" : "開啟通知";
+  $("notify-note").textContent = note;
+}
+
+async function notifications() {
+  if (/iPhone|iPad/.test(navigator.userAgent) && !installed()) return notified(false, "請先將此頁加入主畫面，再從主畫面開啟");
+  if (!canNotify()) return notified(false, "這個瀏覽器不支援通知（iPhone 需要 iOS 16.4 以上）");
+  if (Notification.permission === "denied") return notified(false, "通知已被關閉，請到「設定」→「通知」→ LiveDub 開啟");
+  try { notified(Notification.permission === "granted" && await subscribe(false)); } catch { notified(false); }
+}
+
+$("notify").addEventListener("click", async () => {
+  if ((/iPhone|iPad/.test(navigator.userAgent) && !installed()) || !canNotify()) return notifications();
+  const asked = Notification.requestPermission();        // first thing in the tap
+  try {
+    if (await asked !== "granted") return notifications();
+    await subscribe(true);
+    notified(true);
+  } catch (e) { notified(false, e.status === 401 ? "請先輸入邀請碼" : "無法開啟通知，請再試一次"); }
+});
+
+let shared = "", sharedJob = "";       // a video from the share sheet, kept while the invitation code is typed
+
+/** The video of a shared link: the job the server has begun for it, or a new one if that is gone. */
+async function follow(url, id) {
+  if (id) {
+    if (id === job) return;
+    try {
+      await api(`theater/jobs/${encodeURIComponent(id)}`);
+      if (id !== job) enter(id);
+      return;
+    } catch (e) { if (e.status === 401) return signedOut(); }
+  }
+  leave();
+  history.replaceState(null, "", "/theater");
+  screen("open");
+  $("url").value = url;
+  return openVideo(url);
+}
+
+function arrived(address) {            // from the service worker, when a notification is tapped
+  const q = new URL(address, location.origin).searchParams;
+  if (!q.get("url")) return sent();
+  $("help").close();
+  if (body.dataset.screen === "pair" || body.dataset.screen === "loading") [shared, sharedJob] = [q.get("url"), q.get("job") || ""];
+  else follow(q.get("url"), q.get("job"));
+}
+navigator.serviceWorker?.addEventListener("message", e => { if (e.data?.type === "open") arrived(e.data.url); });
+navigator.serviceWorker?.startMessages();
 
 // -- start ---------------------------------------------------------------------------------------------------------
 async function start() {
   // Everything secret is behind the #, which browsers do not send and servers do not log.
   const wanted = new URLSearchParams(location.hash.slice(1));
-  shared = new URLSearchParams(location.search).get("url") || shared;
+  const linked = new URLSearchParams(location.search);
+  if (linked.get("url")) [shared, sharedJob] = [linked.get("url"), linked.get("job") || ""];
   history.replaceState(null, "", "/theater");
   let error = "", me = null;
   try { me = await api("me"); } catch (e) { if (e.status !== 401) error = e.message; }
   if (!me && wanted.get("ticket")) try { me = await api("login", { ticket: wanted.get("ticket") }); } catch (e) { error = e.message; }
   if (!me) return signedOut(error);
   $("account").textContent = me.minutes_left == null ? "" : `今天還可以使用 ${Math.round(me.minutes_left)} 分鐘`;
+  if (canNotify() && Notification.permission === "granted") subscribe(false).catch(() => {});   // the server may have lost it
   if (shared) {                        // no tap on 開始: preparing begins now
-    const url = shared;
-    shared = "";
-    screen("open");
-    $("url").value = url;
-    return openVideo(url);
+    const [url, id] = [shared, sharedJob];
+    shared = sharedJob = "";
+    return follow(url, id);
   }
   if (wanted.get("job")) return enter(wanted.get("job"));
   if (/^[\w-]{11}$/.test(wanted.get("v") || "")) return openVideo("https://youtu.be/" + wanted.get("v"));

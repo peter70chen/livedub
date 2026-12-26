@@ -12,8 +12,8 @@
 <link rel="manifest" href="/theater/manifest.json">
 <link rel="apple-touch-icon" href="/theater/icon-180.png">
 <link rel="icon" href="/theater/icon-192.png">
-<link rel="stylesheet" href="/theater/style.css?v=20261226h">
-<script type="module" src="/theater/app.js?v=20261226h"></script>
+<link rel="stylesheet" href="/theater/style.css?v=20261226i">
+<script type="module" src="/theater/app.js?v=20261226i"></script>
 </head>
 <body data-screen="loading">
 <header class="bar">
@@ -117,27 +117,26 @@
 
 <dialog id="help">
   <h2>從 YouTube App 一鍵送來</h2>
-  <div id="get-shortcut" hidden>
-    <a class="get" href="/theater/livedub.shortcut">下載捷徑</a>
-    <p>請在 Safari 下載，點開後按「加入捷徑」。之後在 YouTube 按「分享」→「更多」→「用 LiveDub 看」，影片會在 Safari 打開並自動開始準備。Safari 第一次要另外輸入一次邀請碼。</p>
-    <p>想改在主畫面的 LiveDub 打開，請照下面手動設定。</p>
-  </div>
-  <p>只用 iOS 內建的「捷徑」，不必安裝其他 App。設定一次即可。</p>
-  <ol>
-    <li>在 Safari 開啟這一頁，按「分享」→「加入主畫面」，再從主畫面打開 LiveDub 輸入邀請碼。</li>
-    <li>按下面的按鈕取得這台裝置的捷徑金鑰。它只能送出影片，不能做別的事。重新取得後舊的就失效。
-      <div class="copy"><button id="key" class="main">取得捷徑金鑰</button><code id="key-value" hidden></code></div></li>
-    <li>打開「捷徑」App，新增捷徑，命名「用 LiveDub 看」，在詳細資訊開啟「在分享表單中顯示」，接受「URL」和「文字」。</li>
-    <li>加入動作「取得 URL 的內容」：
-      <dl>
-        <dt>URL</dt><dd><code id="cast-url"></code></dd>
-        <dt>方法</dt><dd>POST</dd>
-        <dt>標頭</dt><dd><code>Authorization</code>：<code>Bearer 〈捷徑金鑰〉</code></dd>
-        <dt>要求本文</dt><dd>JSON，欄位 <code>url</code>（文字）＝「捷徑輸入」</dd>
-      </dl></li>
-    <li>再加入動作「打開 App」，選主畫面上的 LiveDub。清單裡沒有時，改用「打開 URL」：<code id="page-url"></code>。</li>
+  <p>設定一次。之後在 YouTube 按「分享」→「用 LiveDub 看」，影片會在背景開始準備；收到通知後點一下就回到這裡。</p>
+  <ol class="steps">
+    <li><button type="button" id="notify" class="main">開啟通知</button>
+      <p class="note" id="notify-note" role="status"></p></li>
+    <li><button type="button" id="key" class="main">取得／複製捷徑金鑰</button>
+      <code id="key-value" hidden></code>
+      <p class="note" id="key-note" role="status">這把金鑰只能送出影片。關掉頁面後再取得，舊的就失效。</p></li>
+    <li><div id="get-shortcut" hidden><a class="get" href="/theater/livedub.shortcut">下載捷徑</a>
+      <p>點開後按「加入捷徑」，被問到「LiveDub 捷徑金鑰」時貼上。這裡點了沒反應時，改在 Safari 開啟 <code id="download-url"></code></p></div></li>
   </ol>
-  <p>之後在 YouTube App 按「分享」→「更多」→「用 LiveDub 看」，影片會先在伺服器準備，打開後按一下播放。</p>
+  <details>
+    <summary>手動建立捷徑</summary>
+    <p>在「捷徑」App 新增捷徑，開啟「在分享表單中顯示」，加入動作「取得 URL 的內容」：</p>
+    <dl>
+      <dt>URL</dt><dd><code id="cast-url"></code></dd>
+      <dt>方法</dt><dd>POST</dd>
+      <dt>標頭</dt><dd><code>Authorization</code>：<code>Bearer 〈捷徑金鑰〉</code></dd>
+      <dt>要求本文</dt><dd>JSON，欄位 <code>url</code>（文字）＝「捷徑輸入」</dd>
+    </dl>
+  </details>
   <button id="help-close" class="main">完成</button>
 </dialog>
 </body>
