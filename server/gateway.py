@@ -4,6 +4,8 @@ is trusted because of its address, and what only the owner may do is on a Unix s
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import errno
 import json
 import math
@@ -19,7 +21,8 @@ from urllib.parse import quote, urlsplit
 import aiohttp
 from aiohttp import web
 
-from . import summary, wire
+from . import asr_audio, summary, wire
+from .asr_audio import MAX_ASR_GUEST_REQUESTS, MAX_ASR_REQUESTS, AsrRefused
 from .invites import GUEST, OWNER, Invite, InviteStore, Refused
 from .scheduler import MAX_VOICE
 from .theater import LANGUAGES, VIDEO_ID, Job, TheaterError, YouTube, missing_tools, video_id
@@ -55,6 +58,9 @@ BASE = 1 << 31                       # connection numbers of the relay stay belo
 SUBPROTOCOL = "yt-translate.v1"
 COOKIE, YEAR = "ld_session", 365 * 86400
 MAX_BODY, MAX_PENDING = 16 * 1024, 1 << 20
+MAX_AUDIO_BODY, UPLOAD_SECONDS = 25 * 1024 * 1024, 120.0       # for transcriptions only, which read their own body
+MAX_AUDIO_PARTS = 16
+AUDIO_TYPES = ("audio/wav", "audio/x-wav", "audio/wave", "audio/pcm", "application/octet-stream")
 MAX_CONNECTIONS, OWNER_JOBS = 16, 3
 SPEEDS = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 WEB = Path(__file__).parent.parent / "web/theater"
@@ -68,6 +74,72 @@ REVOKED = {"revoked": (4003, "INVITE_REVOKED"), "expired": (4003, "INVITE_EXPIRE
 
 def refuse(status: int, code: str, **more) -> web.Response:
     return web.json_response({"error": code, **more}, status=status)
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Upload:
+    """The body of a transcription request, counted as it arrives: aiohttp's own limit is for everything else."""
+
+    def __init__(self):
+        self.size = 0
+
+    def add(self, into: bytearray, chunk: bytes) -> None:
+        self.size += len(chunk)
+        if self.size > MAX_AUDIO_BODY:
+            raise TooLarge
+        into += chunk
+
+    async def body(self, request: web.Request) -> bytes:
+        data = bytearray()
+        async for chunk in request.content.iter_chunked(1 << 16):
+            self.add(data, chunk)
+        return bytes(data)
+
+    async def read(self, request: web.Request) -> tuple[bytes, dict]:
+        """(audio, what was said about it) from any of the three forms."""
+        if (request.content_length or 0) > MAX_AUDIO_BODY:
+            raise TooLarge
+        if request.content_type == "multipart/form-data":
+            return await self._form(request)
+        if request.content_type == "application/json":
+            options = json.loads(await self.body(request))
+            if not isinstance(options, dict):
+                raise ValueError("not an object")
+            if "audio_base64" not in options:
+                raise asr_audio.AudioError("missing_file")
+            try:
+                text = options.pop("audio_base64")
+                return base64.b64decode("".join(text.split()), validate=True), options
+            except (AttributeError, binascii.Error, ValueError):
+                raise asr_audio.AudioError("bad_base64") from None
+        options = dict(request.query)
+        if request.content_type == "audio/pcm":
+            options["format"] = "pcm_s16le"
+        else:
+            options.pop("format", None)
+        return await self.body(request), options
+
+    async def _form(self, request: web.Request) -> tuple[bytes, dict]:
+        audio, options, parts = None, {}, await request.multipart()
+        for _ in range(MAX_AUDIO_PARTS):
+            part = await parts.next()
+            if part is None:
+                if audio is None:
+                    raise asr_audio.AudioError("missing_file")
+                return audio, options
+            if not isinstance(part, aiohttp.BodyPartReader):
+                raise ValueError("nested")
+            data = bytearray()
+            while chunk := await part.read_chunk(1 << 16):
+                self.add(data, chunk)
+            if part.name == "file":
+                audio = bytes(data)
+            elif part.name in ("language", "response_format", "sample_rate", "channels"):
+                options[part.name] = data.decode()
+        raise ValueError("too many parts")
 
 
 class Remote:
@@ -105,6 +177,8 @@ class Gateway:
         self.cache = self.root / "run/theater"
         self.remotes: dict[int, Remote] = {}
         self.jobs: dict[str, Job] = {}
+        self.asr_uploads = 0                     # transcription requests being read, decoded or heard
+        self._decoding = asyncio.Lock()          # converting may need much memory for a moment: one at a time
         self.cast: dict[str, str] = {}           # device -> the video it was sent last
         self.push = Push(self.root / "run")
         self._sending: set[asyncio.Task] = set()
@@ -213,6 +287,7 @@ class Gateway:
             web.post(job + "/sync", self.sync), web.get(job + "/cues.json", self.cues), web.get(job + "/captions.vtt", self.vtt),
             web.get(job + "/video", self.video), web.get(job + "/audio/{cue:[0-9]+}.wav", self.audio),
             web.get("/ws/translate", self.translate),
+            web.post("/v1/audio/transcriptions", self.transcribe),
         ])
         return app
 
@@ -240,7 +315,7 @@ class Gateway:
             response = refuse(400, "bad_request")
         if not response.prepared:
             response.headers.update(HEADERS)
-            if request.path.startswith("/api/"):
+            if request.path.startswith(("/api/", "/v1/")):
                 response.headers.setdefault("Cache-Control", "no-store")
         return response
 
@@ -546,6 +621,66 @@ class Gateway:
             except (ConnectionError, aiohttp.ClientError, asyncio.TimeoutError):
                 pass                             # the player jumped elsewhere and will ask again
             return out
+
+    # -- speech to text, as OpenAI's API does it ---------------------------------
+    async def transcribe(self, request: web.Request) -> web.Response:
+        i = self._invite(request)                # before a byte of the body is read
+        guest = i.tier == GUEST
+        if guest and self.exhausted(i.id):
+            raise Refused("quota")
+        # Counted from here: each one may hold 25 MiB and more while it waits.
+        if self.asr_uploads >= (MAX_ASR_GUEST_REQUESTS if guest else MAX_ASR_REQUESTS):
+            self.worker.count("asr_api_busy")
+            return self._asr_refused(429, "asr_busy")
+        self.asr_uploads += 1
+        try:
+            return await self._transcribe(request, i, guest)
+        except TooLarge:
+            return refuse(413, "too_large")
+        except asr_audio.AudioError as exc:
+            return refuse(400, str(exc))
+        except AsrRefused as exc:
+            return self._asr_refused(exc.status, str(exc))
+        except (web.HTTPException, ValueError, KeyError, TypeError, AssertionError, RecursionError, OverflowError):
+            return refuse(400, "bad_request")
+        except Exception as exc:                 # noqa: BLE001 - its message may hold what was said: name only
+            self.worker.report("asr_api_failed", error=type(exc).__name__)
+            return refuse(500, "transcription_failed")
+        finally:
+            self.asr_uploads -= 1
+
+    @staticmethod
+    def _asr_refused(status: int, code: str) -> web.Response:
+        response = refuse(status, code)
+        response.headers["Retry-After"] = "2"
+        return response
+
+    async def _transcribe(self, request: web.Request, i: Invite, guest: bool) -> web.Response:
+        if request.content_type not in ("multipart/form-data", "application/json", *AUDIO_TYPES):
+            return refuse(415, "unsupported_media_type")
+        try:
+            data, options = await asyncio.wait_for(Upload().read(request), UPLOAD_SECONDS)
+        except asyncio.TimeoutError:
+            return refuse(408, "upload_timeout")
+        language = options.get("language")
+        asr_audio.language_of(language)          # refused before any work is done for it
+        form = options.get("response_format") or "json"
+        if form not in ("json", "text"):
+            raise asr_audio.AudioError("unsupported_response_format")
+        kind, rate = options.get("format") or None, options.get("sample_rate")
+        if kind not in (None, "wav", "pcm_s16le", "pcm_f32le"):
+            raise ValueError("unknown format")
+        channels = options.get("channels")
+        rate = None if rate in (None, "") else int(rate)
+        channels = 1 if channels in (None, "") else int(channels)
+        async with self._decoding:
+            pcm = await asr_audio.decode(data, self.root, kind, rate, channels)
+        text, heard, latency = await self.worker.transcribe_audio(pcm, language, guest=guest)
+        if guest:
+            self.charge(i.id, len(pcm) / asr_audio.RATE)
+        if form == "text":
+            return web.Response(text=text, content_type="text/plain", charset="utf-8")
+        return web.json_response({"text": text, "language": heard, "latency_ms": round(latency, 1)})
 
     # -- LiveDub.app from outside ---------------------------------------------
     async def translate(self, request: web.Request) -> web.StreamResponse:

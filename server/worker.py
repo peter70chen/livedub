@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from . import numcheck, wire
+from .asr_audio import MAX_ASR_GUEST_REQUESTS, MAX_ASR_REQUESTS, AsrRefused, audible, language_of, split
 from .captions import Piece
 from .engine import Engine, looks_hallucinated
 from .guard import Guard, Reading
@@ -26,7 +27,7 @@ from .memory import GIB, STEP, Budget, OutOfBudget, Watch
 from .scheduler import (DROP_AFTER, MAX_LOAD, MAX_SESSIONS, MAX_WAITING_CAPTIONS, OVERLOAD, PARTIAL_LOAD,
                         Scheduler)
 from .session import CaptionJob, EarlyJob, PartialJob, ProtocolError, Session, SpeechJob
-from .taiwan import RejectedText
+from .taiwan import RejectedText, is_han
 from .theater import kill_children
 from .vad import RATE, Silero, Tuning
 
@@ -54,6 +55,11 @@ def die(code: int, worker: Worker | None) -> None:
             os._exit(code)
 
 
+def wide(c: str) -> bool:
+    """Written without blanks between: Han, kana, their punctuation and full-width forms."""
+    return is_han(c) or "\u3000" <= c <= "\u30ff" or "\uff00" <= c <= "\uffef"
+
+
 def common_prefix(a: str, b: str, spaced: bool) -> str:
     """Longest agreed prefix of two recognitions, cut at a word boundary."""
     if spaced:
@@ -73,9 +79,10 @@ class Background:
     its steps. The awaited result is what it returns, or None if it was called off."""
 
     def __init__(self, steps, priority: int, voice: str | None, done, urgent: int = 0, queued: float = 0.0,
-                 due: float = float("inf")):
+                 due: float = float("inf"), step: str = "caption"):
         self.steps, self.priority, self.voice, self.done, self.urgent = steps, priority, voice, done, int(urgent)
         self.queued, self.due = queued, due      # when it was asked for, and when the voice should begin
+        self.step = step                         # its kind of memory need without a voice, as in STEP
 
 
 class Worker:
@@ -91,7 +98,9 @@ class Worker:
         self.sessions: dict[int, Session] = {}
         self.active: set[Session] = set()
         self.counters: Counter = Counter()
-        self.lat = {k: deque(maxlen=500) for k in ("asr", "mt", "first_phrase", "caption_total", "tts_first", "queue")}
+        self.lat = {k: deque(maxlen=500) for k in ("asr", "mt", "first_phrase", "caption_total", "tts_first", "queue",
+                                                   "asr_api")}
+        self.asr_requests = 0                    # transcriptions asked for from outside and not answered yet
         self.suspended: dict[str, str | None] = dict.fromkeys(HEAVY + LIGHT)
         self.reading: Reading | None = None
         self.loaded = False
@@ -535,23 +544,73 @@ class Worker:
 
     # -- theater ------------------------------------------------------------
     async def background(self, steps, guest: bool, voice: str | None = None, urgent: int = 0,
-                         within: float = float("inf")):
+                         within: float = float("inf"), step: str = "caption"):
         """Runs `steps` on the MLX thread when nothing live needs it. `voice`: they need that voice loaded.
         `urgent`: goes in between the steps of a sentence that is being spoken; 2 is more than 1.
-        `within`: seconds until a voice is needed."""
+        `within`: seconds until a voice is needed. `step`: "early" never takes a viewer's voice to make room."""
         future = self.loop.create_future()
 
         def done(result, error=None):
             if not future.done():
                 future.set_exception(error) if error else future.set_result(result)
         now = self.scheduler.clock()
-        job = Background(steps, int(guest), voice, done, urgent, now, now + within)
+        job = Background(steps, int(guest), voice, done, urgent, now, now + within, step)
         self.scheduler.put_background(job)
         try:
             return await future
         except asyncio.CancelledError:           # its models may be at work right now, so their thread clears up
             self.scheduler.put_control(lambda: self._call_off(job))
             raise
+
+    # -- speech to text for others, with the recogniser that is loaded ------
+    async def transcribe_audio(self, pcm: np.ndarray, language: str | None = None,
+                               guest: bool = False) -> tuple[str, str | None, float]:
+        """`pcm`: float32 mono 16 kHz. Returns (text, language code or None, milliseconds taken).
+        Live captions and voices go first, also between the pieces of a long recording."""
+        source, traditional = language_of(language)
+        if self.asr_requests >= (MAX_ASR_GUEST_REQUESTS if guest else MAX_ASR_REQUESTS):
+            self.count("asr_api_busy")
+            raise AsrRefused("asr_busy", 429)
+        began = self.used = self.clock()
+        self.asr_requests += 1
+        try:
+            pieces = split(pcm)
+            # Something short is being waited for: it goes in between the steps of a theater sentence.
+            result = await self.background(self._transcribing(pieces, source, traditional), guest,
+                                           urgent=int(len(pieces) == 1), step="early")
+        except OutOfBudget:
+            raise AsrRefused("server_busy", 503) from None
+        finally:
+            self.asr_requests -= 1
+            self.used = self.clock()
+        if result is None:                       # no memory for it right now
+            raise AsrRefused("server_busy", 503)
+        took = self.clock() - began
+        self.lat["asr_api"].append(took)
+        self.count("asr_api")
+        return (*result, took * 1000)
+
+    def _transcribing(self, pieces: list[np.ndarray], source: str, traditional: bool):
+        """MLX thread. One piece a step."""
+        text, spoken = "", Counter()
+        for n, pcm in enumerate(pieces):
+            if n:
+                yield
+            if not audible(pcm):
+                continue
+            if len(pcm) < RATE // 2:
+                pcm = np.pad(pcm, (0, RATE // 2 - len(pcm)))
+            part, detected = self.engine.recognize(pcm, source)
+            if detected == "zh" and traditional:
+                part = self.engine.taiwan.transcript(part)
+            if part:
+                if text:
+                    text += "" if wide(text[-1]) and wide(part[0]) else " "
+                text += part
+                if detected:
+                    spoken[detected] += len(part)
+        heard = spoken.most_common(1)[0][0] if spoken else None
+        return text, heard or (None if source == "auto" else source)
 
     def _call_off(self, job: Background) -> None:
         if self._aloud is job:
@@ -583,7 +642,7 @@ class Worker:
         if self._aloud is job:
             self.voice_used = self.used
             return True
-        if not self._fits("speech" if job.voice else "caption", job):
+        if not self._fits("speech" if job.voice else job.step, job):
             return False
         if job.voice:
             # The voice model does one sentence at a time, and a live session decides which model it is.

@@ -94,6 +94,15 @@ class Taiwan:
             text = self.convert_simplified_spans(text)
         return self.validate(self.normalize_punctuation(self.apply_terms(text)))
 
+    def transcript(self, raw: str) -> str:
+        """For what was heard rather than translated. It stays what was said, also where `validate` would not let
+        a translation through: a sentence in English, a name in another script."""
+        try:
+            return self.to_taiwan(raw)
+        except RejectedText:
+            text = re.sub(r"[\ue000-\uf8ff]", "", raw).strip()
+            return self.normalize_punctuation(self.apply_terms(self.convert_simplified_spans(text)))
+
     def to_simplified(self, text: str) -> str:
         """Input form for the Kokoro/misaki G2P, whose dictionaries are simplified."""
         return self._t2s.convert(text)
