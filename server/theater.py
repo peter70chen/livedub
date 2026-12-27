@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from . import numcheck, subtitles
-from .captions import MERGE_GAP, _END, join, split_tail
+from .captions import MERGE_GAP, _END, _TERMINAL, join, split_tail
 from .engine import LANGUAGES, looks_hallucinated
 from .install import write_private
 from .taiwan import RejectedText
@@ -177,6 +177,22 @@ def sentences(text: str, source: str) -> list[str]:
             out[-1] = f"{out[-1]}{'' if source in ('ja', 'zh') else ' '}{rest}"
         else:
             out.append(rest)
+    return out
+
+
+def creator_sentences(lines: list[subtitles.Line], source: str) -> list[subtitles.Line]:
+    """Join adjacent fragments at original cue boundaries, before the reader seeks by end time."""
+    out = []
+    for line in lines:
+        if out:
+            prev = out[-1]
+            if (line.start - prev.end <= MERGE_GAP and line.end - prev.start <= LONGEST
+                    and not _TERMINAL.search(prev.text)):
+                text = join(prev.text, line.text, source)
+                if len(text) <= subtitles.MAX_TEXT:
+                    out[-1] = subtitles.Line(prev.start, line.end, text)
+                    continue
+        out.append(line)
     return out
 
 
@@ -569,7 +585,8 @@ class Job:
             if not self.media.sound and not self.media.direct:
                 await fetch
         self.tasks.append(asyncio.create_task(self._guarded(self._speak)))
-        self.track = await subtitles.load(getattr(self.media, "info", {}), self.language, self.media.duration)
+        lines = await subtitles.load(getattr(self.media, "info", {}), self.language, self.media.duration)
+        self.track = creator_sentences(lines, self.language)
         if self.track:
             self.worker.count("theater_creator_subtitles")
         await self._read()

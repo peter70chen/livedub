@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from server import subtitles
+from server import subtitles, theater
 from server.theater import Job
 from tests.fakes import Bench, FakeEngine
 from tests.test_theater import FakeMedia, talk
@@ -59,7 +59,7 @@ def test_non_speech_does_not_count_as_dialogue(sound):
 
 @pytest.mark.parametrize("raw,fallback", [
     (None, True), (VTT, True), (track((0, 2, "[Music]")), True),
-    (VTT + b"\n00:05.000 --> 00:06.500\nGoodbye!\n", False),
+    (VTT + b"\n00:02.200 --> 00:04.000\nare available.\n\n00:05.000 --> 00:06.500\nGoodbye!\n", False),
 ])
 def test_source_selection(raw, fallback):
     async def watch():
@@ -76,10 +76,25 @@ def test_source_selection(raw, fallback):
             if not fallback:
                 cue, last = job.timeline.cues
                 assert last.src == "Goodbye!"
-                assert (cue.start, cue.end, cue.src) == (0.5, 2, "open sores models & more")
-                assert ("mt", cue.src, "en") in bench.engine.calls
+                assert (cue.start, cue.end, cue.src) == (0.5, 4, "open sores models & more are available.")
+                assert [c[1] for c in bench.engine.calls if c[0] == "mt"] == [cue.src, last.src]
         finally:
             await job.close()
             bench.worker.scheduler.stop()
             bench.worker.thread.join(2)
     asyncio.run(watch())
+
+
+def test_join_fragments_respects_punctuation_pauses_and_span_limit():
+    raw = track((0, 2, "When we"), (2, 4, "arrived,"), (4, 6, "it was dark."),
+                (6, 8, "Wait!"), (8, 9, "After"), (10, 17, "a long"), (17, 24, "pause"), (24, 26, "we left."))
+    lines = subtitles.parse_vtt(raw, 26)
+    assert theater.creator_sentences(lines, "en") == [
+        (0, 6, "When we arrived, it was dark."), (6, 8, "Wait!"), (8, 9, "After"),
+        (10, 24, "a long pause"), (24, 26, "we left."),
+    ]
+
+
+def test_join_japanese_fragments_preserves_negation_without_spaces():
+    lines = subtitles.parse_vtt(track((1, 3, "行きたく"), (3, 5, "ありません。"), (5, 7, "本当？")), 7)
+    assert theater.creator_sentences(lines, "ja") == [(1, 5, "行きたくありません。"), (5, 7, "本当？")]

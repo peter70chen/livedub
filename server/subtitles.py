@@ -12,6 +12,7 @@ from .engine import clean_source
 MAX_BYTES = 2 << 20
 SDH = re.compile(r"(?:\[[^\]]*\]|\([^)]*\)|（[^）]*）|【[^】]*】|[♪♫\s])+")
 MAX_GAP = 120
+MAX_TEXT = 500
 STAMP = r"(?:\d{2,3}:)?[0-5]\d:[0-5]\d\.\d{3}"
 
 
@@ -71,7 +72,7 @@ def parse_vtt(raw: bytes, duration: float) -> list[Line]:
             raise ValueError("oversize cue")
         text = clean_source(html.unescape(re.sub(r"<[^<>]*>", "", body)))
         if (end <= start or end > duration + 1 or end - start > 30 or (lines and start < lines[-1].end)
-                or "-->" in body or not text or len(text) > 500):
+                or "-->" in body or not text or len(text) > MAX_TEXT):
             raise ValueError("invalid cue")
         lines.append(Line(start, end, text))
     if not lines:
