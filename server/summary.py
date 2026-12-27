@@ -13,9 +13,17 @@ from datetime import date
 from pathlib import Path
 
 from .install import write_private
+from .taiwan import HAN
 from .theater import Job, finish, spawn
 
 TIMEOUT = 180
+NON_SUMMARY = re.compile(
+    r"how\s+can\s+i\s+(?:help|assist)\s+you|what\s+would\s+you\s+like"
+    r"|有什麼我?可以(?:幫助|協助)[你您]"
+    r"|(?:沒有收到|未收到|未提供)(?:任何)?逐字稿|請提供.{0,12}逐字稿"
+    r"|抱歉.{0,8}無法.{0,8}(?:總結|摘要)",
+    re.IGNORECASE,
+)
 
 
 class SummaryError(Exception):
@@ -91,18 +99,28 @@ def prompt(title, text, partial):
 
 
 async def gemini(argv, data):
-    pipe = asyncio.subprocess.PIPE
+    stdin, payload = asyncio.subprocess.PIPE, data.encode("utf-8")
     # Do not load project instructions from the server's working directory.
     with tempfile.TemporaryDirectory() as cwd:
-        process = await spawn(*argv, stdin=pipe, stdout=pipe, stderr=asyncio.subprocess.DEVNULL, cwd=cwd)
+        if "{prompt_file}" in argv:
+            path = Path(cwd) / "prompt.txt"
+            write_private(path, payload)
+            argv = [str(path) if arg == "{prompt_file}" else arg for arg in argv]
+            stdin, payload = asyncio.subprocess.DEVNULL, None
+        process = await spawn(*argv, stdin=stdin, stdout=asyncio.subprocess.PIPE,
+                              stderr=asyncio.subprocess.DEVNULL, cwd=cwd)
         try:
-            output, _ = await asyncio.wait_for(process.communicate(data.encode("utf-8")), TIMEOUT)
-            result = output.decode("utf-8").strip()
-            if process.returncode or not result:
-                raise ValueError("empty or failed generation")
-            return result
+            output, _ = await asyncio.wait_for(process.communicate(payload), TIMEOUT)
+            if process.returncode:
+                raise ValueError("failed generation")
+            return output.decode("utf-8").strip()
         finally:
             await finish(process)
+
+
+def valid_summary(text):
+    return (isinstance(text, str) and len(text.strip()) >= 40
+            and re.search(f"[{HAN}]", text) is not None and not NON_SUMMARY.search(text))
 
 
 def cache(job, partial):
@@ -113,7 +131,7 @@ def cached(job, partial):
     try:
         note = json.loads(cache(job, partial).read_bytes())
         if (isinstance(note, dict) and note.get("video_id") == job.media.id and note.get("partial") is partial
-                and isinstance(note.get("summary"), str) and note["summary"].strip()
+                and valid_summary(note.get("summary"))
                 and isinstance(note.get("id"), str) and type(note.get("percent")) is int
                 and isinstance(note.get("date"), str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", note["date"])):
             return note
@@ -125,6 +143,8 @@ def cached(job, partial):
 async def generate(job, argv, text, note):
     try:
         note["summary"] = await gemini(argv, prompt(job.media.title, text, note["partial"]))
+        if not valid_summary(note["summary"]):
+            return SummaryError(502, "Gemini 回傳內容異常（疑似未收到逐字稿），請檢查 gemini_cmd 設定後重試。")
         write_private(cache(job, note["partial"]), json.dumps(note, ensure_ascii=False).encode())
         return note
     except asyncio.TimeoutError:
@@ -182,7 +202,7 @@ def summarize(root, job, body):
 
 
 def single_line(value):
-    return re.sub(r"[\x00-\x1f\x7f]", "", " ".join(str(value).split()))
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", " ".join(str(value).split()))
 
 
 def filename(title, note):

@@ -461,16 +461,15 @@ class Gateway:
         return web.json_response(job.status(int(body.get("since") or 0)))
 
     async def summary(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
-        job = self._job(request)
+        job, body = self._job(request), await self._body(request)
         if job.guest and not job.open and job.state != "error":
             self._admit(self._invite(request))
         result = summary.summarize(self.root, job, body)
         return web.json_response(result, status=200 if result["state"] == "ready" else 202)
 
     async def export_obsidian(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
-        result = await asyncio.to_thread(summary.export, self.root, self._job(request), body)
+        job, body = self._job(request), await self._body(request)
+        result = await asyncio.to_thread(summary.export, self.root, job, body)
         return web.json_response(result)
 
     async def version(self, request: web.Request) -> web.Response:

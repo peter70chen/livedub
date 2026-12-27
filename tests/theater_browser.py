@@ -114,7 +114,8 @@ async def main(root, output):
 from pathlib import Path
 text = sys.stdin.read()
 Path(sys.argv[1]).write_text(text)
-print("重點整理\\n\\n[00:00] 介紹觀測方法。\\n[01:39] 回顧主要發現。" if "片尾" in text else "<img src=x>")
+print("重點整理\\n\\n[00:00] 介紹觀測方法，選好地點後讓眼睛適應黑暗，再找出北方的星座。\\n[01:39] 回顧主要發現。"
+      if "片尾" in text else "部分摘要：先選擇觀測地點，再讓眼睛適應黑暗，從北方的星座開始觀察並記下天空的變化。<img src=x>")
 """
     (root / "config.local.json").write_text(json.dumps({"gemini_cmd": [sys.executable, "-c", script, str(root / "prompt")]}))
     bench = Bench(FakeEngine())

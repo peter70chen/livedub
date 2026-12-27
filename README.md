@@ -156,7 +156,9 @@ The stages overlap: recognition runs while someone is speaking, and the voice st
 
 Press 「總結」 beside transcript search. Theater fills any remaining gaps, including skipped sections, before sending the title and timestamped transcript to the configured Gemini command. Only 「只就目前已完成部分總結」 opts into a partial summary. The two summaries are cached separately with the job. You can copy or download Markdown without a vault.
 
-Set `gemini_cmd` in `<root>/config.local.json` under the server's `--root`, outside `src/`. Supply an argument array for a trusted, authenticated, text-only command that reads the whole prompt from stdin and writes the summary to stdout within 180 seconds. Disable tools and file access in the command. Use a model with enough context for the entire video.
+Set `gemini_cmd` in `<root>/config.local.json` under the server's `--root`, outside `src/`. Supply an argument array for a trusted, authenticated, text-only command that writes the summary to stdout within 180 seconds. Disable model tools and file access. Use a model with enough context for the entire video.
+
+LiveDub sends the prompt via stdin by default. For a CLI that reads a file, use `{prompt_file}` as a separate argument, e.g. `["my-cli", "--input-file", "{prompt_file}"]`. LiveDub substitutes the path to a private UTF-8 file, leaves stdin empty and removes the file when the command finishes.
 
 To enable 「匯入 Obsidian」, set `obsidian_dir` to a writable export directory and optionally set `obsidian_subfolder` to a relative folder. Each paired viewer can summarize and export their own jobs to this shared destination. Re-export replaces a matching LiveDub note. Exported files survive job deletion.
 
