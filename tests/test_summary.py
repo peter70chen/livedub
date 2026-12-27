@@ -109,10 +109,38 @@ print({SUMMARY!r})
                 self.assertFalse(Path(probe.read_text()).parent.exists())
                 probe.unlink()
 
+    def test_multisection_summaries_allow_partial_disclaimers_and_quotes(self):
+        for excerpt in (
+            "注意：未提供逐字稿的後半段，以下內容不完整。",
+            "由於未提供逐字稿完整內容，以下僅為部分摘要。",
+            "機器人開場固定回覆「How can I help you today?」",
+            '店員詢問 "What would you like to drink?"',
+            "客服常以「有什麼我可以幫助您的嗎」開場",
+            "講者表示抱歉，因時間不足無法完整總結所有研究",
+            "請提供會議錄音，系統會自動產生逐字稿與摘要",
+        ):
+            with self.subTest(excerpt=excerpt):
+                text = (
+                    f"{excerpt}\n\n"
+                    "## 研究目的\n"
+                    "團隊比較真人店員和客服機器人的對話，觀察不同的開場白如何影響顧客描述需求的方式。"
+                    "研究人員將咖啡店的點餐錄音轉成逐字稿，再對照實際訂單，找出雙方容易誤解的地方。\n\n"
+                    "## 主要發現\n"
+                    "顧客通常先說飲料名稱，等店員追問才補充大小、甜度和冰量。機器人若一次問完所有問題，"
+                    "顧客反而容易漏答。講者建議每次只確認一項資訊，最後再複誦整筆訂單，讓顧客有機會更正。"
+                )
+                self.assertTrue(summary.valid_summary(text))
+
+    def test_phrase_check_stops_at_200_characters_but_han_is_still_required(self):
+        self.assertFalse(summary.valid_summary(GREETING.ljust(199, "文")))
+        self.assertTrue(summary.valid_summary(GREETING.ljust(200, "文")))
+        self.assertFalse(summary.valid_summary("a" * 200))
+
     async def test_invalid_cli_output_never_enters_either_cache(self):
         self.timeline.add(3, 6, "hello", "你好")
         for partial, output in (
             (True, GREETING),
+            (True, "請提供逐字稿，我才能幫你總結。"),
             (True, " \t\n"),
             (True, "短" * 39),
             (True, "The transcript is missing. Please provide the video transcript to summarize."),

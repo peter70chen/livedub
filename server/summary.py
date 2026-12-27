@@ -119,8 +119,13 @@ async def gemini(argv, data):
 
 
 def valid_summary(text):
-    return (isinstance(text, str) and len(text.strip()) >= 40
-            and re.search(f"[{HAN}]", text) is not None and not NON_SUMMARY.search(text))
+    if not isinstance(text, str):
+        return False
+    text = text.strip()
+    if len(text) < 40 or not re.search(f"[{HAN}]", text):
+        return False
+    # Longer summaries may quote greetings or describe gaps in the transcript.
+    return len(text) >= 200 or not NON_SUMMARY.search(text)
 
 
 def cache(job, partial):
