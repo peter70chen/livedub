@@ -440,8 +440,9 @@ class Gateway:
         if job.guest and not job.open and job.state != "error":      # gave its place back while paused
             self._admit(self._invite(request))
             job.played = job.clock()
-        position = float(body.get("position") or 0)
-        if not 0 <= position < 1e6:
+        seek = "seek_to" in body
+        position = body["seek_to"] if seek else float(body.get("position") or 0)
+        if type(position) not in (int, float) or not 0 <= position < 1e6:
             raise ValueError("bad position")
         speed = body.get("speed", 1)
         if isinstance(speed, bool) or speed not in SPEEDS:
@@ -451,7 +452,7 @@ class Gateway:
                 raise ValueError("bad voice")
             job.pin_voice(body["voice"])
         was = job.watched
-        job.sync(position, bool(body.get("playing")), speed)
+        job.sync(position, bool(body.get("playing")), speed, seek=seek)
         if not job.guest and job.watched and not was:
             self.worker.preempt_guests()
         return web.json_response(job.status(int(body.get("since") or 0)))
@@ -503,7 +504,8 @@ class Gateway:
 
     async def audio(self, request: web.Request) -> web.Response:
         speed = min(SPEEDS, key=lambda s: abs(s - float(request.query.get("speed", 1))))
-        sound = await self._job(request).sound(int(request.match_info["cue"]), speed)
+        revision = int(request.query["rev"]) if "rev" in request.query else None
+        sound = await self._job(request).sound(int(request.match_info["cue"]), speed, revision)
         return web.Response(body=sound, content_type="audio/wav") if sound else refuse(404, "no_voice")
 
     async def video(self, request: web.Request) -> web.StreamResponse:

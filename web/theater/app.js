@@ -1,4 +1,4 @@
-import { RECENT, Reporter, Keeper, recoverable, version, captionAt, clock, forget, indexAt, merge, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261227b";
+import { RECENT, Reporter, Keeper, recoverable, version, captionAt, clock, forget, indexAt, merge, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261227c";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -28,7 +28,7 @@ const saved = JSON.parse(localStorage.getItem("prefs") || "{}");
 const prefs = { original: 0.8, dub: 1, voiceOn: true, duck: true, size: 1, white: false, originalText: true, source: "auto", voice: "taiwan_f", ...saved };
 const keep = change => { Object.assign(prefs, change); localStorage.setItem("prefs", JSON.stringify(prefs)); };
 
-let pendingVoice = null;              // retry a manual choice until the server acknowledges it
+let pinnedVoice = null, pendingVoice = null;              // retry a manual choice until the server acknowledges it
 let job = null, info = null, cues = [], rev = 0, begun = false, shown = null, following = true;
 let wanted = false;                    // what the viewer wants: to watch, or not. Only a tap, a key or the system's own buttons change it
 
@@ -190,12 +190,17 @@ function hush() {
 }
 
 const speed = () => video.playbackRate || 1;
-const soundKey = c => `${c.id}@${speed()}`;
+const soundKey = c => `${c.id}:${c.audio_rev}@${speed()}`;
+const taiwan = voice => voice === "taiwan_f" || voice === "taiwan_m";
+function matchesVoice(c) {
+  const voice = pendingVoice || info?.voice || prefs.voice;
+  return !taiwan(voice) || (!c.fallback && c.audio_voice === voice);
+}
 
 function load(c) {
   const key = soundKey(c);
   if (sounds.has(key)) return;
-  const url = `/api/v1/theater/jobs/${job}/audio/${c.id}.wav?speed=${speed()}`;
+  const url = `/api/v1/theater/jobs/${job}/audio/${c.id}.wav?speed=${speed()}&rev=${c.audio_rev}`;
   const late = new AbortController();   // a request that never ends would silence this sentence for good
   setTimeout(() => late.abort(), SOUND_LIMIT);
   const request = fetch(url, { signal: late.signal }).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b))
@@ -210,6 +215,7 @@ function speak() {
   playing = playing.filter(p => p.to > now);
   if (!pendingVoice && prefs.voiceOn && !video.paused && !video.seeking && video.readyState > 2) {
     for (const c of toLoad(cues, t)) {
+      if (!matchesVoice(c)) continue;
       load(c);
       if (ctx.state !== "running") continue;     // its clock stands still
       const buffer = sounds.get(soundKey(c));
@@ -237,7 +243,7 @@ let quietSince = 0;
 function jumped() {
   hush();
   done.clear();
-  sync();
+  if (!dragging && seekPending === null && seekWait === null) sync();
 }
 for (const e of ["pause", "waiting", "emptied"]) video.addEventListener(e, () => { hush(); done.clear(); });
 video.addEventListener("seeking", jumped);
@@ -328,20 +334,21 @@ let visit = 0, revived = 0;            // changes with every video that is opene
 let ours = false;                      // the next "pause" is not the viewer's
 let starting = false;                  // the first picture has not been seen yet
 let arriving = 0;                      // when data for the video last came
-const where = () => comeback ? comeback.at : video.currentTime || 0;
-const moving = () => wanted && !keeper.needsTap && Boolean(comeback || !video.paused || keeper.busy);      // or will be, by itself
+let dragging = false, seekPending = null, seekWait = null;
+const where = () => seekWait ?? comeback?.at ?? (video.currentTime || 0);
+const moving = () => wanted && !keeper.needsTap && Boolean(seekWait !== null || comeback || !video.paused || keeper.busy);      // or will be, by itself
 
 function setVideo() {
   // The sharp file replaces the first one only while nothing is playing: a new address interrupts the picture.
   const best = info.video[0];
-  if (!best || best === quality || (quality && begun && !comeback && wanted)) return;
+  if ((quality && seekWait !== null) || !best || best === quality || (quality && begun && !comeback && wanted)) return;
   quality = best;
   loadVideo(where());
 }
 
 /** Until it is there `currentTime` is 0, which must not be taken for the place where the viewer is. */
 function loadVideo(at) {
-  const play = begun && wanted;
+  const play = begun && wanted && seekWait === null;
   comeback = at > 0.5 || play ? { at, load: ++loads } : (++loads, null);
   ours ||= !video.paused;
   arriving = 0;
@@ -355,7 +362,7 @@ video.addEventListener("loadedmetadata", () => {
   const { at } = comeback;
   comeback = null;
   video.currentTime = at;
-  if (!wanted) return;                 // paused meanwhile
+  if (!wanted || seekWait !== null) return;  // paused meanwhile
   keeper.resume(at, Date.now());
   ask();
 });
@@ -381,7 +388,7 @@ function wantPlay() {                  // inside a tap, when iOS refuses nothing
   const again = quality && (video.error || (keeper.state === "tap" && keeper.why === "load"));
   wanted = true;
   keeper.reset();
-  if (!job || (comeback && !quality)) return;    // a new job is on its way, and will begin by itself
+  if (!job || seekWait !== null || (comeback && !quality)) return;    // a new job is on its way, and will begin by itself
   if (again) return loadVideo(where());
   keeper.resume(where(), Date.now());
   ask();
@@ -395,8 +402,47 @@ function wantPause() {
 
 function seekTo(t) {
   t = Math.max(0, Math.min(t, info?.duration || t));
+  const covered = info?.covered?.find(([a, b]) => a <= t && t < b);
+  const ready = covered && covered[1] >= Math.min(t + 4, info.duration - 0.05);
+  const wasWaiting = keeper.busy || seekWait !== null;
+  hush();
+  done.clear();
+  keeper.reset();
+  seekPending = t;
+  seekWait = ready ? null : t;
+  if (!ready) halt();
   if (comeback) comeback.at = t; else video.currentTime = t;
-  keeper.jump(t, Date.now());
+  $("seek").value = t;
+  wait(ready ? "" : `正在準備 ${clock(t)} 附近翻譯…`);
+  if (ready) {
+    info.ready_until = covered[1];
+    keeper.jump(t, Date.now());
+    if (wasWaiting && wanted && video.paused && !comeback) wantPlay();
+  }
+  sync(true);
+}
+
+// A deliberate jump waits for its own response, even beyond Keeper's normal stall timeout.
+// Fetch the first matching WAV while paused so that the start of the sentence is audible.
+function finishSeek() {
+  const t = seekWait;
+  if (seekPending !== null || pendingVoice || comeback) return;
+  const dubOn = prefs.voiceOn && info.voice !== "off";
+  const translated = info.ready_until >= Math.min(t + 4, info.duration - 0.05);
+  if (!translated || (dubOn && info.seek_ready === false)) return;
+  if (dubOn && info.seek_voice != null && ctx) {
+    const c = cues.find(c => c.id === info.seek_voice);
+    if (!c?.voice || !matchesVoice(c)) return;
+    load(c);
+    if (!(sounds.get(soundKey(c)) instanceof AudioBuffer)) return;
+  }
+  seekWait = null;
+  if (Math.abs(video.currentTime - t) > 0.1) video.currentTime = t;
+  wait("");
+  if (begun && wanted) {
+    keeper.resume(t, Date.now());
+    ask();
+  }
 }
 
 function halt() {                      // not the viewer: the translation is late, or nothing helps any more
@@ -426,17 +472,21 @@ video.addEventListener("ended", () => { wanted = false; keeper.reset(); });
 
 /** Tells the server where we are, which is what keeps it reading ahead, and brings the news. */
 async function sync(force = false) {
-  if (!job) return;
+  if (!job || dragging) return;
   const turn = reporter.begin(force);
   if (!turn) return;
   const mine = job;
   try {
-    const playing = begun && moving();
+    const playing = begun && moving() && seekWait === null;
     const report = { position: where(), playing, speed: speed(), since: rev };
+    if (seekPending !== null) report.seek_to = seekPending;
     if (pendingVoice) report.voice = pendingVoice;
     const reply = await api(`theater/jobs/${mine}/sync`, report, "POST", turn.signal);
     if (mine !== job || !reporter.valid(turn)) return;
-    if (pendingVoice && reply.voice === pendingVoice && reply.synthesis_voice === pendingVoice) pendingVoice = null;
+    seekPending = null;
+    if (pinnedVoice) {
+      pendingVoice = reply.voice === pinnedVoice && reply.synthesis_voice === pinnedVoice ? null : pinnedVoice;
+    }
     if (info && info.voice_rev !== reply.voice_rev) clearAudio();
     info = reply;
     showVoice();
@@ -545,11 +595,21 @@ for (const e of ["playing", "pause"]) video.addEventListener(e, () => { if (begu
 function status() {
   waiting();
   document.title = info.title ? `${info.title} — LiveDub` : "LiveDub 劇院模式";
-  $("seek").max = info.duration || 1;
-  const hint = pendingVoice ? "正在切換配音…" : NOTES[info.voice_note];
+  const duration = info.duration || 1;
+  const seek = $("seek");
+  seek.max = duration;
+  const bands = (info.covered || []).map(([a, b]) => {
+    const left = 100 * a / duration, right = 100 * b / duration;
+    return `transparent ${left}%, #73bcae ${left}% ${right}%, transparent ${right}%`;
+  });
+  // Transparent stops keep the gaps between translated ranges visible.
+  seek.style.setProperty("--coverage", bands.length ? `linear-gradient(to right, ${bands.join(", ")})` : "none");
+  const fallback = info.voice_note === "catching_up" || (info.synthesis_voice === "meijia" && info.voice !== "meijia");
+  const hint = pendingVoice ? "正在切換配音…" : NOTES[fallback ? "catching_up" : info.voice_note];
   $("note").textContent = [hint, info.title].filter(Boolean).join("・");
   $("note").title = info.title || "";
   $("stage-note").textContent = hint || "";
+  $("stage-note").classList.toggle("fallback", fallback);
 }
 
 function failed(code) {
@@ -561,7 +621,8 @@ function failed(code) {
 function leave() {
   visit++;
   reporter.cancel();
-  job = info = comeback = pendingVoice = null;
+  dragging = false;
+  job = info = comeback = pinnedVoice = pendingVoice = seekPending = seekWait = null;
   [begun, wanted, starting, quality, revived, heldAt] = [false, false, false, "", 0, 0];
   loads++;
   keeper.reset();
@@ -618,7 +679,13 @@ async function openVideo(url) {
 // -- keeping picture and translation together -----------------------------------------------------------------------
 let heldAt = 0;                        // since when it waits for the translation
 function hold() {
-  if (!info || !begun || (comeback && !quality)) return;         // or a new job has no video yet
+  if (!info || dragging) return;
+  if (seekWait !== null) {
+    halt();
+    finishSeek();
+    return;
+  }
+  if (!begun || (comeback && !quality)) return;         // or a new job has no video yet
   const now = Date.now();
   if (wanted) {
     const todo = keeper.step({
@@ -662,8 +729,8 @@ setInterval(() => {
   }
   tick();
   $("toggle").textContent = moving() ? "❚❚" : "▶";
-  if (document.activeElement !== $("seek") || video.paused === false) $("seek").value = where();
-  $("clock").textContent = `${clock(where())} / ${clock(info?.duration || 0)}`;
+  if (!dragging) $("seek").value = where();
+  $("clock").textContent = `${clock(dragging ? Number($("seek").value) : where())} / ${clock(info?.duration || 0)}`;
 }, 80);
 setInterval(() => sync(), 1000);
 
@@ -679,7 +746,32 @@ video.addEventListener("click", () => {
 });
 $("toggle").addEventListener("click", toggle);
 $("back").addEventListener("click", () => seekTo(where() - 10));
-$("seek").addEventListener("change", e => seekTo(Number(e.target.value)));
+const slider = $("seek");
+function startDrag() {
+  dragging = true;
+  reporter.cancel();
+}
+function endDrag() {
+  if (!dragging) return;
+  // Native ranges can fire change before or after pointerup, or during a touch.
+  setTimeout(() => {
+    if (!dragging) return;
+    dragging = false;
+    seekTo(Number(slider.value));
+  }, 0);
+}
+function cancelDrag() { dragging = false; }
+addEventListener("blur", cancelDrag);
+for (const type of ["pointerdown", "touchstart"]) slider.addEventListener(type, startDrag, { passive: true });
+for (const type of ["pointerup", "touchend"]) {
+  slider.addEventListener(type, endDrag);
+  document.addEventListener(type, endDrag);
+}
+for (const type of ["pointercancel", "touchcancel"]) slider.addEventListener(type, cancelDrag);
+slider.addEventListener("input", () => {
+  $("clock").textContent = `${clock(Number(slider.value))} / ${clock(info?.duration || 0)}`;
+});
+slider.addEventListener("change", e => { if (!dragging) seekTo(Number(e.target.value)); });
 $("speed").addEventListener("change", e => { video.playbackRate = Number(e.target.value); });
 $("wide").addEventListener("click", () => {
   if (body.matches(".sideways, .filled")) return body.classList.remove("sideways", "filled");
@@ -741,7 +833,7 @@ const sizeIndex = () => SIZES.reduce((best, [v], i) => Math.abs(v - prefs.size) 
 const voiceControls = [$("player-voice"), $("stage-voice")];
 function showVoice() {
   const current = info?.voice_note === "catching_up" ? "meijia" : info?.synthesis_voice || info?.voice;
-  const voice = pendingVoice || current || prefs.voice;
+  const voice = pendingVoice || (taiwan(info?.voice) ? info.voice : current) || prefs.voice;
   for (const select of voiceControls) {
     if (select.value !== voice) select.value = voice;
   }
@@ -749,7 +841,7 @@ function showVoice() {
 for (const select of voiceControls) {
   select.innerHTML = $("voice").innerHTML;
   select.addEventListener("change", () => {
-    pendingVoice = select.value;
+    pinnedVoice = pendingVoice = select.value;
     keep({ voice: pendingVoice, voiceOn: pendingVoice !== "off" });
     clearAudio();
     apply();
@@ -856,7 +948,7 @@ $("key").addEventListener("click", async () => {
 
 // -- notifications, and arriving from one ----------------------------------------------------------------------------
 const worker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("/theater/sw.js?v=20261227b", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261227c", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
 const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));

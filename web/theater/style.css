@@ -187,3 +187,11 @@ dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margi
 .steps .note, .steps li p { margin: 6px 0 0; } .steps code { display: block; margin-top: 6px; }
 details { margin: 12px 0; color: var(--dim); font-size: 14px; } summary { min-height: 44px; line-height: 44px; }
 video::cue { color: #ffd60a; background: rgb(12 12 14 / .6); font-weight: 500; font-size: calc(80% * var(--size)); }
+
+/* The range spans the whole video. Each translated interval has its own green band. */
+#seek { appearance: none; -webkit-appearance: none; touch-action: none; margin: 0; cursor: pointer; background: transparent; }
+#seek::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--coverage, none) #474b54; }
+#seek::-moz-range-track { height: 6px; border-radius: 3px; background: var(--coverage, none) #474b54; }
+#seek::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border-radius: 50%; background: var(--accent); }
+#seek::-moz-range-thumb { width: 18px; height: 18px; border: none; border-radius: 50%; background: var(--accent); }
+#stage-note.fallback:not(:empty) { display: block; width: max-content; max-width: 94%; color: var(--accent); background: rgb(0 0 0 / .85); }

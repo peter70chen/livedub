@@ -9,13 +9,13 @@
 <meta name="apple-mobile-web-app-title" content="LiveDub">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0b0c0e">
-<link rel="manifest" href="/theater/manifest.json?v=20261227b">
-<link rel="apple-touch-icon" sizes="180x180" href="/theater/icon-180.png?v=20261227b">
-<link rel="icon" type="image/png" sizes="32x32" href="/theater/favicon-32.png?v=20261227b">
-<link rel="icon" type="image/png" sizes="64x64" href="/theater/favicon-64.png?v=20261227b">
-<link rel="icon" type="image/svg+xml" sizes="any" href="/theater/favicon.svg?v=20261227b">
-<link rel="stylesheet" href="/theater/style.css?v=20261227b">
-<script type="module" src="/theater/app.js?v=20261227b"></script>
+<link rel="manifest" href="/theater/manifest.json?v=20261227c">
+<link rel="apple-touch-icon" sizes="180x180" href="/theater/icon-180.png?v=20261227c">
+<link rel="icon" type="image/png" sizes="32x32" href="/theater/favicon-32.png?v=20261227c">
+<link rel="icon" type="image/png" sizes="64x64" href="/theater/favicon-64.png?v=20261227c">
+<link rel="icon" type="image/svg+xml" sizes="any" href="/theater/favicon.svg?v=20261227c">
+<link rel="stylesheet" href="/theater/style.css?v=20261227c">
+<script type="module" src="/theater/app.js?v=20261227c"></script>
 </head>
 <body data-screen="loading">
 <header class="bar">
@@ -79,7 +79,7 @@
         <p class="step"><span id="loading-step"></span><span id="loading-time" aria-hidden="true"></span></p>
       </div>
       <button id="begin" class="begin" hidden><span>▶ 準備好了，點此開始播放</span></button>
-      <div class="wait" id="wait" hidden>翻譯補讀中…</div>
+      <div class="wait" id="wait" role="status" hidden>翻譯補讀中…</div>
       <p class="toast" id="toast" role="status" hidden></p>
       <p class="note" id="stage-note" role="status"></p>
       <div class="stage-tools">
@@ -99,7 +99,7 @@
       <div class="time">
         <button id="toggle" aria-label="播放或暫停">▶</button>
         <button id="back" aria-label="倒退 10 秒">−10</button>
-        <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="播放位置">
+        <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="播放位置，綠色表示已翻譯" title="綠色區段已翻譯，可拖曳到任意時間">
         <output id="clock">0:00</output>
       </div>
       <div class="mix">

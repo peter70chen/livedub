@@ -60,6 +60,10 @@ class Sound extends Target {
   state = "suspended"; clock = 0; resumes = 0; may = true;
   constructor() { super(); page.ctx = this; }
   get currentTime() { return this.clock; }
+  async decodeAudioData(bytes) { return Object.assign(new AudioBuffer(), { duration: 4, bytes }); }
+  createBufferSource() {
+    return { connect() {}, start() { page.heard.push(this.buffer.bytes); }, stop() {} };
+  }
   createGain() { return { gain: { setTargetAtTime() {} }, connect() {} }; }
   createMediaElementSource() { return { connect() {} }; }
   become(state) { this.state = state; this.fire("statechange"); }
@@ -73,7 +77,7 @@ async function phone({ hash = "#job=" + JOB, prefs = {} } = {}) {
   timers = [];
   const nodes = {}, video = new Video("video"), get = id => nodes[id] ||= id === "video" ? video : new Node_(id);
   for (const id of ["loading", "begin", "wait", "toast", "recent", "recent-full"]) get(id).hidden = true;
-  const p = page = { video, get, syncs: [], told: [], posts: [], ready: () => p.video.at + 30, answers: {}, ctx: null };
+  const p = page = { video, get, heard: [], audio: [], syncs: [], told: [], posts: [], ready: () => p.video.at + 30, answers: {}, ctx: null };
   const doc = Object.assign(new Target(), {
     getElementById: get, body: new Node_("body"), documentElement: new Node_("html"), hidden: false, visibilityState: "visible", activeElement: null,
     createElement: () => new Node_(), querySelector: () => null, querySelectorAll: () => [], title: "", pictureInPictureEnabled: false,
@@ -91,11 +95,15 @@ async function phone({ hash = "#job=" + JOB, prefs = {} } = {}) {
       if (path === "theater/telemetry") { p.told.push(body); return json({}); }
       if (path === "me") return json({});
       if (path === "cast") return json({ job: null });
+      if (path.includes("/audio/")) {
+        p.audio.push(path);
+        return { ok: true, arrayBuffer: () => p.wav?.() ?? path };
+      }
       if (path.endsWith("/sync")) {
         p.syncs.push(body);
         if (p.offline) return new Promise((_, no) => o.signal.addEventListener("abort", () => no(new DOMException("", "AbortError"))));
-        return json({ id: JOB, video_id: VIDEO, state: "ready", error: "", title: "A secret title", duration: 483, voice_note: "", ready_until: p.ready(), rev: 1, video: ["hd"], ...p.voiceStatus,
-          cues: body.since ? [] : [{ id: 1, start: 1, end: 400, zh: "秘密字幕", src: "secret caption", voice: true }] });
+        return json({ id: JOB, video_id: VIDEO, state: "ready", error: "", title: "A secret title", duration: 483, voice_note: "", ready_until: p.ready(), rev: 1, video: ["hd"],
+          cues: body.since ? [] : [{ id: 1, start: 1, end: 400, zh: "秘密字幕", src: "secret caption", voice: true }], ...p.voiceStatus });
       }
       if (path === "theater/jobs") { p.posts.push(o); return p.answers.open ? p.answers.open(o) : json({ id: JOB }, 201); }
       return json({}, 404);
@@ -123,7 +131,7 @@ async function phone({ hash = "#job=" + JOB, prefs = {} } = {}) {
   p.toggle = () => get("toggle").click();
   p.events = () => p.told.map(e => e.event);
   p.reports = () => p.syncs.at(-1).playing;
-  await import(`../web/theater/app.js?v=20261227b&phone=${opened}`);
+  await import(`../web/theater/app.js?v=20261227c&phone=${opened}`);
   await p.run(3);
   return p;
 }
@@ -376,12 +384,12 @@ test("the button that opens a video is the one that waits, and not for ever", as
 
 test("a report holds states and numbers only, and there are never many", async () => {
   const p = await playing();
-  assert.equal(p.get("build").textContent, "20261227b");
+  assert.equal(p.get("build").textContent, "20261227c");
   p.ready = () => 5.2;
   await p.run(3);
   assert.deepEqual(Object.keys(p.told[0]).sort(), ["audioState", "build", "event", "heldMs", "job", "keeper", "lead", "paused", "readyState",
     "readyUntil", "reloadCount", "t", "vis", "wantedPlaying"]);
-  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261227b", JOB, true]);
+  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261227c", JOB, true]);
   for (let i = 0; i < 100; i++) p.doc.fire("visibilitychange");
   assert.ok(p.told.length <= 20, String(p.told.length));
   assert.ok(!/secret|秘密|youtu|abcdefghijk/.test(JSON.stringify(p.told)));
@@ -407,7 +415,7 @@ test("cold open uses the saved neural voice, including while buffering", async (
 test("a manual voice choice during fallback syncs immediately without reloading the video", async () => {
   for (const [id, voice] of [["player-voice", "taiwan_f"], ["stage-voice", "taiwan_m"]]) {
     const p = await playing({ prefs: { voice: "taiwan_f" } });
-    p.voiceStatus = { voice: "taiwan_f", synthesis_voice: "meijia", voice_note: "catching_up" };
+    p.voiceStatus = { voice: "qwen", synthesis_voice: "meijia", voice_note: "catching_up" };
     await p.run(2);
     assert.equal(p.get(id).value, "meijia");
     assert.match(p.get("note").textContent, /美佳/);
@@ -429,7 +437,7 @@ test("a manual voice choice during fallback syncs immediately without reloading 
 
 test("buffered fallback remains selectable after normal synthesis resumes", async () => {
   const p = await playing();
-  p.voiceStatus = { voice: "taiwan_f", synthesis_voice: "taiwan_f", voice_note: "catching_up" };
+  p.voiceStatus = { voice: "qwen", synthesis_voice: "qwen", voice_note: "catching_up" };
   await p.run(2);
   assert.equal(p.get("player-voice").value, "meijia");
   assert.match(p.get("stage-note").textContent, /美佳/);
@@ -440,4 +448,132 @@ test("a new video with a neural voice is audible after a captions-only choice", 
   p.get("voice").value = "taiwan_m";
   p.get("voice").fire("change");
   assert.equal(JSON.parse(localStorage.getItem("prefs")).voiceOn, true);
+});
+
+for (const [down, up] of [["pointerdown", "pointerup"], ["touchstart", "touchend"]]) {
+  test(`${down} keeps the preview through polling, jumps 2:00 → 5:00 and waits for the matching WAV`, async () => {
+    const p = await playing(), seek = p.get("seek");
+    p.ready = () => 150;
+    p.voiceStatus = { covered: [[0, 150]], voice: "taiwan_f", synthesis_voice: "taiwan_f", seek_ready: false };
+    await p.run(2);
+    p.video.at = 120;
+    assert.equal(seek.max, 483);
+    seek.fire(down);
+    seek.value = "300";
+    seek.fire("input");
+    const before = p.syncs.length;
+    await p.run(3);
+    assert.equal(seek.value, "300");
+    assert.match(p.get("clock").textContent, /^5:00/);
+    assert.equal(p.syncs.length, before);
+    seek.fire(up);
+    seek.fire("change");
+    await p.run(0.2);
+    assert.equal(p.video.at, 300);
+    assert.equal(p.video.paused, true);
+    assert.match(p.label(), /準備 5:00/);
+    assert.equal(p.syncs[before].seek_to, 300);
+    assert.equal(p.syncs[before].playing, false);
+    p.ready = () => 310;
+    p.voiceStatus.covered = [[0, 150], [296, 310]];
+    await p.run(25); // captions only, longer than Keeper's ordinary stall timeout
+    assert.equal(p.video.at, 300);
+    assert.equal(p.video.plays, 0);
+    let resolve;
+    const wav = new Promise(r => { resolve = r; });
+    p.wav = () => wav;
+    Object.assign(p.voiceStatus, { seek_ready: true, seek_voice: 2, cues: [
+      { id: 2, start: 300, end: 304, voice: true, audio_voice: "taiwan_f", audio_rev: 9 },
+    ] });
+    await p.run(2);
+    assert.equal(p.video.paused, true);
+    assert.match(p.audio.at(-1), /2\.wav.*rev=9/);
+    resolve("taiwan_f");
+    await p.run(1);
+    assert.equal(p.label(), "");
+    assert.ok(p.video.at > 300 && p.video.at < 302);
+    assert.deepEqual(p.heard, ["taiwan_f"]);
+    assert.equal(p.video.plays, 1);
+    seek.fire("change", { target: { value: "120" } });
+    assert.equal(p.video.at, 120);
+    assert.equal(p.video.paused, false);
+    assert.ok(p.syncs.every(s => s.voice !== "meijia"));
+  });
+}
+
+test("new seek supersedes an offline sync and a manual pause cancels auto-resume", async () => {
+  const p = await playing(), seek = p.get("seek");
+  p.offline = true;
+  await p.run(2);
+  seek.fire("change", { target: { value: "300" } });
+  assert.equal(p.syncs.at(-1).seek_to, 300);
+  p.offline = false;
+  p.ready = () => 301;
+  seek.fire("change", { target: { value: "420" } });
+  await p.run(1);
+  assert.equal(p.video.at, 420);
+  p.toggle();
+  p.ready = () => 450;
+  await p.run(5);
+  assert.equal(p.video.paused, true);
+  assert.equal(p.button(), "▶");
+  p.toggle();
+  await p.run(1);
+  assert.ok(p.video.at > 420);
+});
+
+test("both Taiwan voices reject cached Meijia and unmarked audio across seeks", async () => {
+  for (const voice of ["taiwan_f", "taiwan_m"]) {
+    const p = await playing({ prefs: { voice } });
+    p.audio.length = 0;
+    p.voiceStatus = { voice, synthesis_voice: voice, covered: [[0, 150]], voice_rev: 1, cues: [
+      { id: 1, start: 120, end: 121, voice: true, audio_voice: "meijia", audio_rev: 3 },
+      { id: 2, start: 121, end: 122, voice: true, fallback: true, audio_voice: voice, audio_rev: 4 },
+      { id: 3, start: 122, end: 123, voice: true },
+    ] };
+    await p.run(2);
+    p.get("player-voice").value = voice;
+    p.get("player-voice").fire("change");
+    p.get("seek").fire("change", { target: { value: "120" } });
+    await p.run(4);
+    assert.equal(p.get("player-voice").value, voice);
+    assert.deepEqual(p.audio, []);
+    assert.deepEqual(p.heard, []);
+  }
+});
+
+test("a pinned choice survives a conflicting seek reply and retries without fetching its audio", async () => {
+  const p = await playing();
+  p.voiceStatus = { voice: "taiwan_m", synthesis_voice: "taiwan_m", voice_rev: 1 };
+  const select = p.get("player-voice");
+  select.value = "taiwan_m";
+  select.fire("change");
+  await p.run(1);
+  p.audio.length = 0;
+  p.voiceStatus = { voice: "meijia", synthesis_voice: "meijia", voice_rev: 2, seek_ready: true, seek_voice: 9,
+    cues: [{ id: 9, start: 300, end: 305, voice: true, audio_voice: "meijia", audio_rev: 3 }] };
+  p.get("seek").fire("change", { target: { value: "300" } });
+  await p.run(2);
+  assert.equal(select.value, "taiwan_m");
+  assert.equal(p.syncs.at(-1).voice, "taiwan_m");
+  assert.equal(p.video.paused, true);
+  assert.deepEqual(p.audio, []);
+  p.voiceStatus = { voice: "taiwan_m", synthesis_voice: "taiwan_m", voice_rev: 3, seek_ready: true, seek_voice: 9,
+    cues: [{ id: 9, start: 300, end: 305, voice: true, audio_voice: "taiwan_m", audio_rev: 4 }] };
+  await p.run(2);
+  assert.equal(p.video.paused, false);
+  assert.match(p.heard[0], /9\.wav.*rev=4/);
+});
+
+test("a cancelled drag restores polling without seeking or changing the voice", async () => {
+  const p = await playing(), seek = p.get("seek");
+  seek.fire("pointerdown");
+  seek.value = "300";
+  seek.fire("input");
+  await p.run(1);
+  p.win.fire("blur");
+  await p.run(2);
+  assert.ok(p.syncs.at(-1).position > 6 && p.syncs.at(-1).position < 10);
+  assert.ok(Number(seek.value) < 10);
+  assert.ok(p.syncs.every(s => s.seek_to == null && s.voice == null));
 });

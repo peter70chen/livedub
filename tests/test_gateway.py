@@ -267,6 +267,24 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             await self.b.until(lambda: any(c.seconds for c in j.timeline.cues))
             self.assertEqual(self.b.engine.voice, voice)
 
+    async def test_seek_overrides_stale_position_and_reports_disjoint_coverage(self):
+        await self.sign_in(self.http, tier="owner")
+        self.g.media = lambda id, *_: FakeMedia(talk(120), id)
+        job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]
+        path = f"/api/v1/theater/jobs/{job}/sync"
+        j = self.g.jobs[job]
+        await self.b.until(lambda: j.ready_until >= 30)
+        for bad in (None, -1, True, "300", 1e6):
+            self.assertEqual((await self.http.post(path, json={"seek_to": bad})).status, 400)
+        response = await self.http.post(path, json={"voice": "taiwan_m", "position": 120, "seek_to": 300})
+        self.assertFalse((await response.json())["seek_ready"])
+        self.assertEqual(j.position, 300)
+        await self.b.until(lambda: j.status()["seek_ready"])
+        result = await (await self.http.post(path, json={"position": 300})).json()
+        self.assertEqual([a for a, b in result["covered"]], [0, 296])
+        self.assertEqual(result["synthesis_voice"], "taiwan_m")
+        self.assertTrue(j.voice_pinned)
+
     async def test_sync_validates_speed_and_defaults_to_normal(self):
         await self.sign_in(self.http, tier="owner")
         job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]

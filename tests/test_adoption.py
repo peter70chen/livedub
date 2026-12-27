@@ -108,3 +108,39 @@ def test_ineligible_cache_is_pruned(tmp_path, problem):
         bench.worker.thread.join(2)
         assert not fresh.jobs and not path.exists()
     asyncio.run(restart())
+
+
+@pytest.mark.parametrize("tag", [None, "meijia", "taiwan_f"])
+def test_taiwan_audio_requires_provenance_even_after_old_checkpoint_rewritten(tmp_path, tag):
+    async def restart():
+        bench = Bench()
+        g, job = prepare(tmp_path, bench)
+        try:
+            job.pin_voice("taiwan_f")
+            cue = job.timeline.add(45, 49, "line", "字")
+            job.timeline.cover(0, 90)
+            assert job._store(cue, bytes(48000))
+            job.timeline.voiced(cue, 1)
+            job.checkpoint()
+            path = job.media.folder / "cues.json"
+            data = json.loads(path.read_text())
+            row = data["cues"][0]
+            if tag is None:
+                row.pop("audio_voice", None)  # 27b wrote fallback=false even for unmarked 27a audio
+            elif tag == "meijia":
+                row["audio_voice"] = tag
+            path.write_text(json.dumps(data))
+            fresh = Gateway(bench.worker, tmp_path, {"gateway_port": 0})
+            fresh._adopt()
+            adopted = fresh.jobs[job.id]
+            assert adopted.timeline.covered == [(0, 90)] and adopted.voice_pinned
+            assert bool(await adopted.sound(cue.id, 1)) == (tag == "taiwan_f")
+            if tag != "taiwan_f":
+                assert adopted.status(2)["cues"][0]["voice"] is False
+                assert adopted._next_silent() is None  # outside prefetch
+                adopted.position = 45
+                assert adopted._next_silent().id == cue.id
+        finally:
+            bench.worker.scheduler.stop()
+            bench.worker.thread.join(2)
+    asyncio.run(restart())

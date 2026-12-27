@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import shutil
 import tempfile
@@ -226,6 +227,53 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         starts = [round(c.start) for c in j.timeline.cues]
         self.assertEqual(len(starts), len(set(starts)))
 
+    async def test_seek_preroll_asr_and_creator_track_keep_earlier_audio(self):
+        for creator in (False, True):
+            with self.subTest(creator=creator):
+                lines = [theater.subtitles.Line(t, t + 3, f"Line {t}.") for t in range(0, 360, 3)]
+                with mock.patch.object(theater.subtitles, "load", return_value=lines if creator else []):
+                    j = self.job(talk(120), voice="taiwan_f")
+                    j.timeline.cover(0, 150)
+                    early = j.timeline.add(120, 123, "Earlier.", "之前。")
+                    j.sync(120, False)
+                    await self.b.until(lambda: early.seconds and j.status()["state"] == "ready")
+                    wav = await j.sound(early.id, 1)
+                    j.sync(300, False, seek=True)
+                    self.assertFalse(j.status()["seek_ready"])
+                    await self.b.until(lambda: j.status()["seek_ready"])
+                    self.assertEqual(j.media.opened, [] if creator else [296])
+                    self.assertFalse(any(150 <= c.start < 294 for c in j.timeline.cues))
+                    if creator:
+                        self.assertEqual(j.timeline.cues[1].src, "Line 294.")
+                    self.assertTrue(await j.sound(j.status()["seek_voice"], 1))
+                    data = json.loads((j.media.folder / "cues.json").read_text())
+                    self.assertEqual(data["covered"][0], [0, 150])
+                    self.assertIn(data["covered"][1][0], (294, 296))
+                    self.assertEqual(data["cues"][0]["id"], early.id)
+                    j.sync(120, False, seek=True)
+                    self.assertTrue(j.status()["seek_ready"])
+                    self.assertEqual(await j.sound(early.id, 1), wav)
+                    self.assertEqual(j.media.opened, [] if creator else [296])
+
+    async def test_taiwan_voices_never_substitute_under_pressure_or_on_seek(self):
+        for voice in ("taiwan_f", "taiwan_m"):
+            now = 0
+            j = Job(self.b.worker, FakeMedia(talk(1)), "j", "owner", "i", False, voice=voice, clock=lambda: now)
+            self.jobs.append(j)
+            j.state, j.media.duration = "ready", 500
+            j.timeline.cover(0, 500)
+            j.timeline.add(0, 500, "line", "字")
+            for target in (0, 300, 120):
+                if target:
+                    j.pin_voice(voice)
+                    j.sync(target, False, seek=True)
+                    self.assertTrue(j.voice_pinned)
+                j.voice_samples.extend([1] * 5)
+                for t in range(30):
+                    now += 1
+                    j.sync(target + t, True)
+                    self.assertEqual(j.synthesis_voice, voice)
+
     async def test_live_voice_takes_the_model_and_the_theater_waits(self):
         j = self.job(talk(3))
         await self.b.until(lambda: j.timeline.cues and j.timeline.cues[0].seconds)
@@ -286,6 +334,21 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await j.sound(j.timeline.cues[1].id, 1))
         await j.close()
         self.assertFalse(j.media.folder.exists())
+
+    async def test_missing_seek_wav_is_rebuilt_and_old_revision_rejected(self):
+        j = self.job(talk(3), voice="taiwan_m")
+        await self.b.until(lambda: j.ready_until > 6 and j.timeline.cues[0].seconds)
+        first = j.timeline.cues[0]
+        j.sync(first.start, False, seek=True)
+        self.assertTrue(j.status()["seek_ready"])
+        old = first.rev
+        j._voice_file(first.id).unlink()
+        self.assertIsNone(await j.sound(first.id, 1, old))
+        self.assertFalse(j.status()["seek_ready"])
+        await self.b.until(lambda: j.status()["seek_ready"])
+        self.assertEqual(first.audio_voice, "taiwan_m")
+        self.assertIsNone(await j.sound(first.id, 1, old))
+        self.assertTrue(await j.sound(first.id, 1, first.rev))
 
     async def test_owner_interrupts_the_sentence_of_a_guest(self):
         w, order = self.b.worker, []
@@ -350,7 +413,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(j.synthesis_voice, voice)
 
     async def test_buffered_fallback_stays_visible_until_reopened_or_replaced(self):
-        j = Job(self.b.worker, FakeMedia(talk(5)), "j", "owner", "i", False)
+        j = Job(self.b.worker, FakeMedia(talk(5)), "j", "owner", "i", False, voice="qwen")
         self.jobs.append(j)
         j.light = True
         j.timeline.cover(0, 15)
@@ -360,12 +423,12 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         j.light = False  # normal synthesis has resumed, the next sentence is still Meijia
         self.assertEqual(j.status()["voice_note"], "catching_up")
         j.reopen()
-        self.assertEqual((j.synthesis_voice, j.status()["voice_note"], cue.seconds), ("taiwan_f", "", 0))
+        self.assertEqual((j.synthesis_voice, j.status()["voice_note"], cue.seconds), ("qwen", "", 0))
         await self.b.until(lambda: cue.seconds)
-        self.assertEqual(self.b.engine.voice, "taiwan_f")
+        self.assertEqual(self.b.engine.voice, "qwen")
 
     async def test_manual_pin_rejects_in_flight_fallback_audio(self):
-        j = Job(self.b.worker, FakeMedia(talk(5)), "j", "owner", "i", False)
+        j = Job(self.b.worker, FakeMedia(talk(5)), "j", "owner", "i", False, voice="qwen")
         self.jobs.append(j)
         j.light = True
         j.timeline.cover(0, 15)
@@ -388,7 +451,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
     async def test_sustained_pressure_changes_only_future_speech_and_recovers_slowly(self):
         now = 0
         w = self.b.worker
-        j = Job(w, FakeMedia(talk(30)), "j", "owner", "i", False, clock=lambda: now)
+        j = Job(w, FakeMedia(talk(30)), "j", "owner", "i", False, voice="qwen", clock=lambda: now)
         self.jobs.append(j)
         old = j.timeline.add(0, 2, "old", "舊")
         j.timeline.voiced(old, 1)
@@ -402,7 +465,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         now = 21
         j.sync(42, True, 2)
         self.assertEqual(j.status()["voice_note"], "catching_up")
-        self.assertEqual(j.voice, "taiwan_f")
+        self.assertEqual(j.voice, "qwen")
         j.tasks.append(asyncio.create_task(j._speak()))
         await self.b.until(lambda: pending.seconds)
         self.assertEqual(self.b.engine.voice, "meijia")
@@ -414,14 +477,15 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(j.light)
         now = 38
         j.sync(59, True)
-        self.assertEqual(j.synthesis_voice, "taiwan_f")
+        self.assertEqual(j.synthesis_voice, "qwen")
+        self.assertFalse(j.voice_samples)
 
     async def test_sustained_overload_at_double_speed_switches_only_once(self):
         now = 0
         w = self.b.worker
         media = FakeMedia(talk(1))
         media.duration = 1260
-        j = Job(w, media, "j", "owner", "i", False, clock=lambda: now)
+        j = Job(w, media, "j", "owner", "i", False, voice="qwen", clock=lambda: now)
         self.jobs.append(j)
         for start in range(0, media.duration, 3):
             j.timeline.add(start, start + 3, "line", "字")
@@ -446,7 +510,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_repeated_recovery_backs_off_until_seek_or_speed_change(self):
         now = 0
-        j = Job(self.b.worker, FakeMedia(talk(30)), "j", "owner", "i", False, clock=lambda: now)
+        j = Job(self.b.worker, FakeMedia(talk(30)), "j", "owner", "i", False, voice="qwen", clock=lambda: now)
         self.jobs.append(j)
         j.state = "ready"
         j.media.duration = 1200
@@ -481,7 +545,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
     async def test_manual_pin_during_fallback_sticks_under_continuing_overload(self):
         for voice in ("taiwan_f", "taiwan_m"):
             now = 0
-            j = Job(self.b.worker, FakeMedia(talk(30)), "j", "owner", "i", False, clock=lambda: now)
+            j = Job(self.b.worker, FakeMedia(talk(30)), "j", "owner", "i", False, voice="qwen", clock=lambda: now)
             self.jobs.append(j)
             j.state = "ready"
             j.timeline.cover(0, 90)
