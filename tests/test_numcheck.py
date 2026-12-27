@@ -6,6 +6,7 @@ from server.taiwan import Taiwan
 
 
 @pytest.mark.parametrize("source, translation", [
+    ("in 2005", "〇六年"), ("in 2020", "一九二〇年"),
     ("in 2019", "一八年"), ("15 or 16", "十六七個"), ("a couple of days", "三天"),
     ("100,000 chips", "1 萬顆晶片"),
     ("360万円から1800万円", "36萬到180萬日圓"),
@@ -51,6 +52,7 @@ def test_mismatch(source, translation):
     ("2.5 thousand", "兩千五百"),
     ("256 gigs to 1TB", "從 256 GB 到 1 TB"),
     ("2026 and 2026", "二〇二六年"),
+    ("in 2010", "一〇年"), ("in 2005", "〇五年"), ("in 2020", "二〇年"), ("in 2005", "零五年"),
     ("74.5 percent", "百分之七十四點五"),
     ("-2.5%", "負百分之二點五"),
     ("3.5%", "3.50％"),
