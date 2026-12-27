@@ -10,7 +10,7 @@ Speech recognition, translation and dubbing run locally on Apple Silicon with [M
 
 - **Local models.** Translation and dubbing require no cloud AI API, API key or subscription.
 - **Made for listening.** The original sound is lowered while a Taiwan-accented voice speaks the translation.
-- **Works with YouTube as it is.** No YouTube account or browser cookies needed.
+- **Works with YouTube as it is.** A YouTube account or browser cookies are usually not needed.
 - **One Mac serves your devices.** Watch on that Mac, another Mac or an iPhone, and invite a friend if you like.
 
 It translates **into** Traditional Chinese (Taiwan) from English, Japanese, Korean, Spanish, French, German, Italian, Portuguese and Russian. Chinese videos get captions only. The interface is in Traditional Chinese.
@@ -189,6 +189,7 @@ ytt logs                no audio, captions or passwords
 - Use headphones, or the dubbing will mix with the original sound.
 - The natural voices need the most computing power. If the Mac is busy, LiveDub continues with captions only and says why. 「美佳」 (Meijia, a macOS system voice) is the lightest.
 - If YouTube videos stop opening, update `yt-dlp` first. YouTube may also refuse some videos or networks.
+- If Theater Mode reports `youtube_signin`, you can give `yt-dlp` your YouTube cookies (optional). Put a Netscape-format `cookies.txt` at `~/.config/livedub/youtube-cookies.txt` on the host, or set `LIVEDUB_YT_COOKIES` to another file. Without a usable file, `LIVEDUB_YT_COOKIES_BROWSER` (for example `chrome`) reads them from a browser; this is off by default and macOS may ask for Keychain access. Cookies give access to your account: keep the file private (`chmod 600`). `yt-dlp` may rewrite it.
 - To uninstall, run `ytt disable`, then delete `$ROOT` and `~/Library/LaunchAgents/org.livedub.server.plist`.
 
 ## Development

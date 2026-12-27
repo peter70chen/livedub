@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import time
 import wave
 from collections import deque
@@ -43,6 +44,8 @@ RETRY, RETRY_MOST = 1.0, 10.0        # seconds before the sound is asked for aga
 # YouTube refuses yt-dlp's usual clients from some addresses ("Sign in to confirm you're not a bot"). These two still
 # answer without an account; with all of them listed, whatever each one gives is put together.
 CLIENTS = ("--extractor-args", "youtube:player_client=default,web_embedded,mweb")
+# Where an address is still refused, the cookies of an account may help. Only used if the file is there.
+COOKIE_FILE = "~/.config/livedub/youtube-cookies.txt"
 BREAKS, SHORT = 5, 2                 # that often at the same place; a video whose sound simply ends earlier
 REFRESH = (2, 4)                     # these attempts ask YouTube for new addresses first
 # Nothing may wait for ever. Each limit is shorter than the one around it: ffmpeg gives up on a silent connection, then
@@ -227,6 +230,21 @@ def missing_tools(root: Path) -> list[str]:
     return [t for t in ("yt-dlp", "ffmpeg") if not find_tool(t, root)]
 
 
+def _yt_dlp_cookie_args() -> list[str]:
+    """For every call of yt-dlp. LIVEDUB_YT_COOKIES names a file in place of COOKIE_FILE. A browser is read only when
+    LIVEDUB_YT_COOKIES_BROWSER names it and there is no file: macOS may then ask for the Keychain. Looked up each
+    time, so that new cookies need no restart."""
+    try:
+        path = os.path.expanduser(os.environ.get("LIVEDUB_YT_COOKIES") or COOKIE_FILE)
+        info = os.stat(path)
+        if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+            return ["--cookies", path]
+    except (OSError, ValueError):
+        pass
+    browser = os.environ.get("LIVEDUB_YT_COOKIES_BROWSER", "").strip()
+    return ["--cookies-from-browser", browser] if browser else []
+
+
 _children: set = set()               # yt-dlp and ffmpeg, each with a process group of its own
 
 
@@ -336,7 +354,7 @@ async def youtube_metadata(root: Path, video: str, timeout: float) -> bytes:
     if not tool:
         raise TheaterError("missing_yt_dlp")
     try:
-        code, out, err = await run(tool, "-J", "--no-playlist", "--no-warnings", *CLIENTS, "--",
+        code, out, err = await run(tool, "-J", "--no-playlist", "--no-warnings", *CLIENTS, *_yt_dlp_cookie_args(), "--",
                                    f"https://www.youtube.com/watch?v={video}", timeout=timeout)
     except asyncio.TimeoutError:
         raise TheaterError("youtube_timeout") from None
@@ -387,6 +405,7 @@ class YouTube:
         out = self.folder / "video.mp4"
         code, _, _ = await run(
             find_tool("yt-dlp", self.root), "--load-info-json", str(self.folder / "info.json"), "--no-warnings", "--no-playlist", *CLIENTS,
+            *_yt_dlp_cookie_args(),
             "-f", f"bv*[vcodec^=avc1][height<={self.height}]+ba[ext=m4a]/b[ext=mp4]", "--merge-output-format", "mp4",
             "--ffmpeg-location", find_tool("ffmpeg", self.root), "--ppa", "Merger+ffmpeg_o:-movflags +faststart",
             "--max-filesize", "4G", "-o", str(out), timeout=3600)

@@ -10,7 +10,7 @@
 
 - **本機翻譯與配音**不需要雲端 AI API、API 金鑰或訂閱。
 - **適合用聽的**：台灣口音的人聲念出譯文時，會自動壓低原音。
-- **直接看 YouTube**：不需要 YouTube 帳號，也不需要瀏覽器 cookie。
+- **直接看 YouTube**：通常不需要 YouTube 帳號，也不需要瀏覽器 cookie。
 - **一台 Mac 供多台裝置使用**：可以在同一台 Mac、另一台 Mac 或 iPhone 上看，也能邀請朋友。
 
 支援將英文、日文、韓文、西班牙文、法文、德文、義大利文、葡萄牙文和俄文翻譯成台灣繁體中文。中文影片只顯示字幕。
@@ -189,6 +189,7 @@ ytt logs                不含聲音、字幕或密碼
 - 聽口譯時請戴耳機，以免口譯和原音混在一起。
 - 自然人聲需要最多運算資源。Mac 忙碌時會改為只有字幕，並顯示原因。「美佳」（macOS 系統語音）最省資源。
 - YouTube 影片突然打不開時，請先更新 `yt-dlp`。YouTube 也可能拒絕部分影片或網路的連線。
+- 劇院模式出現 `youtube_signin` 時，可以把 YouTube cookie 提供給 `yt-dlp`（選用）。請將 Netscape 格式的 `cookies.txt` 放在主機的 `~/.config/livedub/youtube-cookies.txt`，或用 `LIVEDUB_YT_COOKIES` 指定其他檔案。沒有可用的檔案時，可設定 `LIVEDUB_YT_COOKIES_BROWSER`（例如 `chrome`）直接讀取瀏覽器的 cookie；此功能預設關閉，macOS 可能會要求存取鑰匙圈。cookie 等同帳號的登入憑證，請妥善保管（`chmod 600`）。`yt-dlp` 可能會改寫這個檔案。
 - 移除時先執行 `ytt disable`，再刪除 `$ROOT` 和 `~/Library/LaunchAgents/org.livedub.server.plist`。
 
 ## 開發
