@@ -1,4 +1,4 @@
-import { RECENT, Reporter, Keeper, recoverable, version, captionAt, clock, forget, indexAt, merge, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261227a";
+import { RECENT, Reporter, Keeper, recoverable, version, captionAt, clock, forget, indexAt, merge, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261227b";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -17,8 +17,8 @@ const MESSAGES = {
   quota: "今天的使用時間已用完，明天會自動恢復", guest_capacity: "翻譯主機目前滿載，請稍後再試",
 };
 const NOTES = {
-  catching_up: "配音追趕中，暫時使用美佳",
-  owner_active: "屋主使用中，暫時只有字幕", live_session: "即時側錄正在使用口譯，暫時只有字幕", same_language: "中文影片，只顯示字幕",
+  catching_up: "配音跟不上播放速度，暫用美佳，可選聲音固定",
+  owner_active: "屋主使用中，暫時只有字幕", live_session: "即時側錄使用其他聲音，結束後恢復所選配音", same_language: "中文影片，只顯示字幕",
   memory: "伺服器記憶體吃緊，暫時只有字幕", paging: "伺服器記憶體吃緊，暫時只有字幕", qwen_busy: "伺服器正在執行其他 AI 工作，暫時只有字幕",
   second_vm: "伺服器記憶體不足，只提供字幕",
 };
@@ -28,6 +28,7 @@ const saved = JSON.parse(localStorage.getItem("prefs") || "{}");
 const prefs = { original: 0.8, dub: 1, voiceOn: true, duck: true, size: 1, white: false, originalText: true, source: "auto", voice: "taiwan_f", ...saved };
 const keep = change => { Object.assign(prefs, change); localStorage.setItem("prefs", JSON.stringify(prefs)); };
 
+let pendingVoice = null;              // retry a manual choice until the server acknowledges it
 let job = null, info = null, cues = [], rev = 0, begun = false, shown = null, following = true;
 let wanted = false;                    // what the viewer wants: to watch, or not. Only a tap, a key or the system's own buttons change it
 
@@ -194,19 +195,20 @@ const soundKey = c => `${c.id}@${speed()}`;
 function load(c) {
   const key = soundKey(c);
   if (sounds.has(key)) return;
-  const mine = job;                    // cue numbers begin again with every video
   const url = `/api/v1/theater/jobs/${job}/audio/${c.id}.wav?speed=${speed()}`;
   const late = new AbortController();   // a request that never ends would silence this sentence for good
   setTimeout(() => late.abort(), SOUND_LIMIT);
-  sounds.set(key, fetch(url, { signal: late.signal }).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b))
-    .then(b => { if (mine === job) sounds.set(key, b); }, () => setTimeout(() => { if (mine === job) sounds.delete(key); }, 2000)));
+  const request = fetch(url, { signal: late.signal }).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b))
+    .then(b => { if (sounds.get(key) === request) sounds.set(key, b); },
+      () => setTimeout(() => { if (sounds.get(key) === request) sounds.delete(key); }, 2000));
+  sounds.set(key, request);            // clearing the cache also invalidates outstanding decodes
 }
 
 const done = new Set();                // cues spoken since the last jump
 function speak() {
   const now = ctx.currentTime, t = video.currentTime;
   playing = playing.filter(p => p.to > now);
-  if (prefs.voiceOn && !video.paused && !video.seeking && video.readyState > 2) {
+  if (!pendingVoice && prefs.voiceOn && !video.paused && !video.seeking && video.readyState > 2) {
     for (const c of toLoad(cues, t)) {
       load(c);
       if (ctx.state !== "running") continue;     // its clock stands still
@@ -430,9 +432,14 @@ async function sync(force = false) {
   const mine = job;
   try {
     const playing = begun && moving();
-    const reply = await api(`theater/jobs/${mine}/sync`, { position: where(), playing, speed: speed(), since: rev }, "POST", turn.signal);
+    const report = { position: where(), playing, speed: speed(), since: rev };
+    if (pendingVoice) report.voice = pendingVoice;
+    const reply = await api(`theater/jobs/${mine}/sync`, report, "POST", turn.signal);
     if (mine !== job || !reporter.valid(turn)) return;
+    if (pendingVoice && reply.voice === pendingVoice && reply.synthesis_voice === pendingVoice) pendingVoice = null;
+    if (info && info.voice_rev !== reply.voice_rev) clearAudio();
     info = reply;
+    showVoice();
     rev = info.rev;
     received(info.cues);
     if (info.state === "error") return recoverable(info.error) ? revive(info.error) : failed(info.error);
@@ -539,7 +546,10 @@ function status() {
   waiting();
   document.title = info.title ? `${info.title} — LiveDub` : "LiveDub 劇院模式";
   $("seek").max = info.duration || 1;
-  $("note").textContent = [info.title, NOTES[info.voice_note]].filter(Boolean).join("・");
+  const hint = pendingVoice ? "正在切換配音…" : NOTES[info.voice_note];
+  $("note").textContent = [hint, info.title].filter(Boolean).join("・");
+  $("note").title = info.title || "";
+  $("stage-note").textContent = hint || "";
 }
 
 function failed(code) {
@@ -551,7 +561,7 @@ function failed(code) {
 function leave() {
   visit++;
   reporter.cancel();
-  job = info = comeback = null;
+  job = info = comeback = pendingVoice = null;
   [begun, wanted, starting, quality, revived, heldAt] = [false, false, false, "", 0, 0];
   loads++;
   keeper.reset();
@@ -562,12 +572,16 @@ function leave() {
   video.load();
 }
 
-function forgetCues() {                // their numbers begin again with every job
-  shown = null;
-  [cues, rev] = [[], 0];
+function clearAudio() {
   hush();
   sounds.clear();
   done.clear();
+}
+
+function forgetCues() {                // their numbers begin again with every job
+  shown = null;
+  [cues, rev] = [[], 0];
+  clearAudio();
   tracked.clear();
   for (const c of [...(track.cues || [])]) track.removeCue(c);
   $("lines").replaceChildren();
@@ -578,6 +592,8 @@ function forgetCues() {                // their numbers begin again with every j
 function enter(id) {
   leave();
   job = id;
+  showVoice();
+  $("stage-note").textContent = $("note").textContent = "";
   since = performance.now();
   waiting();
   history.replaceState(null, "", "#job=" + id);
@@ -720,11 +736,33 @@ const SIZES = [[0.85, "小"], [1, "中"], [1.2, "大"], [1.4, "特大"]];
 // The nearest step, so that a size saved by an earlier version still counts.
 const sizeIndex = () => SIZES.reduce((best, [v], i) => Math.abs(v - prefs.size) < Math.abs(SIZES[best][0] - prefs.size) ? i : best, 0);
 
+// Display the actual voice, so even the originally selected voice is a new choice
+// during fallback. Only a user action may update the preference for the next video.
+const voiceControls = [$("player-voice"), $("stage-voice")];
+function showVoice() {
+  const current = info?.voice_note === "catching_up" ? "meijia" : info?.synthesis_voice || info?.voice;
+  const voice = pendingVoice || current || prefs.voice;
+  for (const select of voiceControls) {
+    if (select.value !== voice) select.value = voice;
+  }
+}
+for (const select of voiceControls) {
+  select.innerHTML = $("voice").innerHTML;
+  select.addEventListener("change", () => {
+    pendingVoice = select.value;
+    keep({ voice: pendingVoice, voiceOn: pendingVoice !== "off" });
+    clearAudio();
+    apply();
+    sync(true);
+  });
+}
+
 function apply() {
   $("original").value = prefs.original;
   $("dub").value = prefs.dub;
   $("source").value = prefs.source;
   $("voice").value = prefs.voice;
+  showVoice();
   $("voice-on").setAttribute("aria-pressed", prefs.voiceOn);
   $("duck").setAttribute("aria-pressed", prefs.duck);
   $("original-text").setAttribute("aria-pressed", prefs.originalText);
@@ -740,8 +778,8 @@ const change = make => e => { keep(make(e)); apply(); };
 $("original").addEventListener("input", change(e => ({ original: Number(e.target.value) })));
 $("dub").addEventListener("input", change(e => ({ dub: Number(e.target.value) })));
 $("source").addEventListener("change", change(e => ({ source: e.target.value })));
-$("voice").addEventListener("change", change(e => ({ voice: e.target.value })));
-for (const id of ["source", "voice"]) $(id).addEventListener("change", () => {     // the server uses them for shared videos
+$("voice").addEventListener("change", change(e => ({ voice: e.target.value, voiceOn: e.target.value !== "off" })));
+for (const control of [$("source"), $("voice"), ...voiceControls]) control.addEventListener("change", () => {     // the server uses them for shared videos
   if (canNotify() && Notification.permission === "granted") subscribe(false).catch(() => {});
 });
 $("duck").addEventListener("click", change(() => ({ duck: !prefs.duck })));
@@ -818,7 +856,7 @@ $("key").addEventListener("click", async () => {
 
 // -- notifications, and arriving from one ----------------------------------------------------------------------------
 const worker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("/theater/sw.js?v=20261227a", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261227b", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
 const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));

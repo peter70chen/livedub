@@ -377,6 +377,7 @@ class Gateway:
         mine = [j for j in self.jobs.values() if j.owner == self._key(i)]
         for j in mine:
             if j.media.id == id and j.state != "error" and (j.source, j.voice) == (source, voice):
+                j.reopen()
                 j.created = j.played = j.clock()
                 if j.dormant:
                     j.start()
@@ -445,6 +446,10 @@ class Gateway:
         speed = body.get("speed", 1)
         if isinstance(speed, bool) or speed not in SPEEDS:
             raise ValueError("bad speed")
+        if "voice" in body:
+            if body["voice"] not in ("off", *MAX_VOICE):
+                raise ValueError("bad voice")
+            job.pin_voice(body["voice"])
         was = job.watched
         job.sync(position, bool(body.get("playing")), speed)
         if not job.guest and job.watched and not was:

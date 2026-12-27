@@ -15,6 +15,7 @@ import shutil
 import signal
 import time
 import wave
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +51,7 @@ NO_MEMORY = 90.0                     # the models have no room for that long: sa
 PARK = 30.0                          # a decoder nobody has read from for that long is closed; it holds a connection
 CATCH_UP = 4.0                       # a viewer this little ahead of the reader is not worth a new decoder
 GRACE, REAP = 0.3, 2.0               # seconds a program has to end by itself, and to be gone once it is killed
+VOICE_WARMUP = 15                    # seconds of advancing playback before measuring sustained pressure
 RECOVERY_DWELL = 15                  # wall seconds of sustainable lead before trying the selected voice again
 VOICE_RATE = 24000
 MAKING, REST = 0.4, 0.35             # seconds of work per second of voice, at best; the page starts no voice with less left
@@ -97,6 +99,7 @@ class Cue:
     seconds: float = 0.0         # length of its voice before fitting; 0: none
     tries: int = 0
     caption_only: bool = False
+    fallback: bool = False       # temporary audio must not survive a manual override or reopen
 
 
 class Timeline:
@@ -487,6 +490,10 @@ class Job:
         self._beat()
         self.language = None if self.source == "auto" else self.source
         self.speed = 1.0
+        self.voice_pinned = False
+        self.voice_rev = 0
+        self.voice_samples = deque(maxlen=5)
+        self.advancing_since = None
         self.light = False
         self.switch_since = None
         self.recovery_dwell = RECOVERY_DWELL
@@ -503,7 +510,8 @@ class Job:
         """Publish a complete revision before clients can observe it. No credentials or media URLs."""
         timeline = self.timeline
         data = {"version": 1, "video": self.media.id, "invite": self.invite, "source": self.source,
-                "voice": self.voice, "language": self.language, "position": self.position,
+                "voice": self.voice, "voice_pinned": self.voice_pinned, "voice_rev": self.voice_rev,
+                "language": self.language, "position": self.position,
                 "covered": timeline.covered, "rev": timeline.rev,
                 "cues": [{key: getattr(c, key) for key in Cue.__slots__} for c in timeline.cues]}
         try:
@@ -515,6 +523,10 @@ class Job:
     def restore(self, data: dict, age: float) -> None:
         """An adopted job takes no GPU or guest slot until the viewer returns."""
         self.media.restore()
+        self.voice_pinned = data.get("voice_pinned") is True
+        self.voice_rev = data.get("voice_rev", 0)
+        if type(self.voice_rev) is not int or self.voice_rev < 0:
+            raise ValueError("voice revision")
         self.language, self.position = data["language"], data["position"]
         if self.language not in (None, *LANGUAGES) or not 0 <= self.position < 1e6:
             raise ValueError("settings")
@@ -533,7 +545,7 @@ class Job:
             if (type(c.id) is not int or type(c.rev) is not int or not 0 < c.id <= c.rev <= timeline.rev
                     or c.id in seen or c.rev in revisions or not 0 <= c.start < c.end < 1e6
                     or (timeline.cues and c.start < timeline.cues[-1].start)
-                    or not isinstance(c.src, str) or not isinstance(c.zh, str) or type(c.caption_only) is not bool
+                    or not isinstance(c.src, str) or not isinstance(c.zh, str) or type(c.caption_only) is not bool or type(c.fallback) is not bool
                     or not 0 <= c.seconds < 1e6 or type(c.tries) is not int or not 0 <= c.tries <= 3):
                 raise ValueError("cue")
             seen.add(c.id)
@@ -541,9 +553,10 @@ class Job:
             timeline.cues.append(c)
             if c.seconds:
                 pcm = self._voice_file(c.id)
-                if pcm.is_symlink() or not pcm.is_file() or pcm.stat().st_size != round(c.seconds * VOICE_RATE * 2):
+                if c.fallback or pcm.is_symlink() or not pcm.is_file() or pcm.stat().st_size != round(c.seconds * VOICE_RATE * 2):
                     missing.append(c)
         for c in missing:
+            c.fallback = False
             timeline.voiced(c, 0)  # tell even a returning client to discard its old voice flag
         self.synced = self.created = self.saved = self.clock() - age
         self.dormant, self.state = True, "preparing"
@@ -622,8 +635,10 @@ class Job:
         changed = abs(position - self.position) > 7 or speed != self.speed
         if changed:
             self.recovery_dwell = RECOVERY_DWELL
-        if changed or now - self.synced > 3:
-            self.switch_since = None
+        if changed or now - self.synced > 3 or not playing or position <= self.position or self.state != "ready":
+            self.advancing_since = self.switch_since = None
+        elif self.advancing_since is None:
+            self.advancing_since = now
         self.synced, self.speed = now, speed
         if self.dormant:
             self.created = self.synced
@@ -675,23 +690,57 @@ class Job:
     def synthesis_voice(self) -> str:
         return "meijia" if self.light else self.voice
 
+    def pin_voice(self, voice: str) -> None:
+        """Explicit in-player choice, including reselecting the preferred voice during fallback."""
+        if self.voice_pinned and voice == self.voice:
+            return  # a retry after a lost sync response
+        self.voice_pinned = True
+        self._reset_voice(voice)
+        self.worker.report("theater_voice_pin", voice=voice)
+
+    def reopen(self) -> None:
+        """Start a fresh playback window even when reusing translations from a previous viewing."""
+        self.advancing_since = self.switch_since = None
+        self.voice_samples.clear()
+        if self.light or any(c.fallback for c in self.timeline.cues):
+            self._reset_voice(self.voice)
+
+    def _reset_voice(self, voice: str) -> None:
+        changed = voice != self.voice
+        self.voice = voice
+        self.voice_rev += 1
+        self.light = self.light_failed = False
+        self.switch_since = None
+        self.voice_samples.clear()
+        for c in self.timeline.cues:
+            if changed or c.fallback:
+                c.tries, c.fallback = 0, False
+                if c.seconds:
+                    self.timeline.voiced(c, 0)
+        self.checkpoint()
+        self.wake.set()
+
     def _adapt_voice(self) -> None:
         """Time pressure in wall seconds. A seek, pause or missed sync breaks the streak."""
-        if (not self.playing or self.voice not in ("taiwan_f", "taiwan_m", "qwen") or self.light_failed
+        if (self.voice_pinned or self.advancing_since is None
+                or (not self.light and self.synced - self.advancing_since < VOICE_WARMUP)
+                or self.voice not in ("taiwan_f", "taiwan_m", "qwen") or self.light_failed
                 or self.voice_note or self.worker.scheduler.live_voice() or self.worker.suspended["meijia"]):
             self.switch_since = None
             return
         pending = next((c for c in self.timeline.cues if c.end > self.position and not c.seconds
                         and not c.caption_only and c.tries < 3), None)
         lead = (min(self.ready_until, pending.start) if pending else self.ready_until) - self.position
-        samples = self.worker.scheduler.recent_rtf(self.voice)[-5:]
+        samples = self.voice_samples
         load = sum(samples) / len(samples) * self.speed if samples else 0
         slow = len(samples) >= 3 and load >= 0.8
-        # Leave headroom for captions. Require a real backlog, even at high playback speeds.
-        pressure = pending is not None and lead / self.speed < (9 if slow else 2)
+        # Thin captions or waiting behind live work alone do not imply a slow voice.
+        pressure = slow and pending is not None and lead / self.speed < 9
         # A buffer built by the light voice says nothing about the selected voice's throughput.
         finished = pending is None and self.ready_until >= (self.media.duration or float("inf"))
-        recovered = load < 0.7 and (lead >= 20 or finished)
+        # While on Meijia the selected model has no fresh samples. At normal speed let it
+        # try again after a sustained recovery, with increasing backoff on repeated overload.
+        recovered = (load < 0.7 or self.speed <= 1) and (lead >= 20 or finished)
         if not (recovered if self.light else pressure):
             self.switch_since = None
         elif self.switch_since is None:
@@ -701,7 +750,8 @@ class Job:
                 self.recovery_dwell = min(120, 2 * self.recovery_dwell)
             self.light = not self.light
             self.switch_since = None
-            self.worker.report("theater_voice_switch", voice=self.synthesis_voice, speed=self.speed)
+            self.worker.report("theater_voice_switch", voice=self.synthesis_voice, speed=self.speed,
+                               lead=round(lead, 2), load=round(load, 2))
 
     @property
     def voice_note(self) -> str:
@@ -720,10 +770,12 @@ class Job:
         if self.state == "preparing" and self._enough():
             self.state = "ready"
         cues, rev = self.timeline.since(since)
+        # Synthesizing ahead can resume before the viewer hears the last fallback cue.
+        buffered = next((c.fallback for c in self.timeline.cues if c.seconds and c.end > self.position), False)
         return {"id": self.id, "video_id": self.media.id, "state": self.state, "error": self.error, "title": self.media.title,
                 "duration": self.media.duration, "language": self.language, "voice": self.voice,
-                "synthesis_voice": self.synthesis_voice, "speed": self.speed,
-                "voice_note": self.voice_note or ("catching_up" if self.light else ""),
+                "synthesis_voice": self.synthesis_voice, "voice_rev": self.voice_rev, "speed": self.speed,
+                "voice_note": self.voice_note or ("catching_up" if self.light or buffered else ""),
                 "ready_until": round(self.ready_until, 2), "cues": cues, "rev": rev,
                 "video": [q for q, there in (("hd", self.media.file), ("sd", self.media.direct)) if there]}
 
@@ -1008,7 +1060,7 @@ class Job:
                 await self._pause(0.3)
                 continue
 
-            voice = self.synthesis_voice
+            voice, revision = self.synthesis_voice, self.voice_rev
             spent = 0.0
 
             def steps(cue=cue):
@@ -1018,7 +1070,7 @@ class Job:
                 start = self.worker.clock()
                 for sound in self.worker.engine.speak(cue.zh):
                     spent += self.worker.clock() - start
-                    if not self._in_time(cue, 0):          # the viewer has passed it, or jumped: the next one needs the time
+                    if revision != self.voice_rev or not self._in_time(cue, 0):
                         return None
                     parts.append(sound)
                     yield
@@ -1030,12 +1082,17 @@ class Job:
             except Exception:                    # noqa: BLE001 - this sentence stays a caption
                 self.worker.count("theater_voice_errors")
                 pcm = b""
+            if revision != self.voice_rev:
+                continue  # an old model may have completed while the override was being processed
             if pcm is None:                      # a live voice was using the model, or it is not needed any more
                 await asyncio.sleep(0.5 if self._in_time(cue, 0) else 0)
             elif pcm and self._store(cue, pcm):
                 seconds = len(pcm) / 2 / VOICE_RATE
                 if seconds > 0.5:
                     self.worker.theater_rtf(voice, spent / seconds)
+                    if voice == self.voice:
+                        self.voice_samples.append(spent / seconds)
+                cue.fallback = voice != self.voice
                 self.timeline.voiced(cue, seconds)
                 self.checkpoint()
             elif voice != self.voice and not pcm:

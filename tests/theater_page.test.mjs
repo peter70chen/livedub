@@ -68,7 +68,7 @@ class Sound extends Target {
 
 let now = 0, timers = [], page = null, opened = 0;
 /** A phone that has opened the page for a video that is ready. */
-async function phone({ hash = "#job=" + JOB } = {}) {
+async function phone({ hash = "#job=" + JOB, prefs = {} } = {}) {
   now = 1e12 + ++opened * 1e9;
   timers = [];
   const nodes = {}, video = new Video("video"), get = id => nodes[id] ||= id === "video" ? video : new Node_(id);
@@ -94,7 +94,7 @@ async function phone({ hash = "#job=" + JOB } = {}) {
       if (path.endsWith("/sync")) {
         p.syncs.push(body);
         if (p.offline) return new Promise((_, no) => o.signal.addEventListener("abort", () => no(new DOMException("", "AbortError"))));
-        return json({ id: JOB, video_id: VIDEO, state: "ready", error: "", title: "A secret title", duration: 483, voice_note: "", ready_until: p.ready(), rev: 1, video: ["hd"],
+        return json({ id: JOB, video_id: VIDEO, state: "ready", error: "", title: "A secret title", duration: 483, voice_note: "", ready_until: p.ready(), rev: 1, video: ["hd"], ...p.voiceStatus,
           cues: body.since ? [] : [{ id: 1, start: 1, end: 400, zh: "秘密字幕", src: "secret caption", voice: true }] });
       }
       if (path === "theater/jobs") { p.posts.push(o); return p.answers.open ? p.answers.open(o) : json({ id: JOB }, 201); }
@@ -102,6 +102,7 @@ async function phone({ hash = "#job=" + JOB } = {}) {
     },
   };
   for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  localStorage.setItem("prefs", JSON.stringify(prefs));
   p.doc = doc;
   p.win = win;
   p.run = async (seconds, step = 80) => {
@@ -122,7 +123,7 @@ async function phone({ hash = "#job=" + JOB } = {}) {
   p.toggle = () => get("toggle").click();
   p.events = () => p.told.map(e => e.event);
   p.reports = () => p.syncs.at(-1).playing;
-  await import(`../web/theater/app.js?v=20261227a&phone=${opened}`);
+  await import(`../web/theater/app.js?v=20261227b&phone=${opened}`);
   await p.run(3);
   return p;
 }
@@ -375,12 +376,12 @@ test("the button that opens a video is the one that waits, and not for ever", as
 
 test("a report holds states and numbers only, and there are never many", async () => {
   const p = await playing();
-  assert.equal(p.get("build").textContent, "20261227a");
+  assert.equal(p.get("build").textContent, "20261227b");
   p.ready = () => 5.2;
   await p.run(3);
   assert.deepEqual(Object.keys(p.told[0]).sort(), ["audioState", "build", "event", "heldMs", "job", "keeper", "lead", "paused", "readyState",
     "readyUntil", "reloadCount", "t", "vis", "wantedPlaying"]);
-  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261227a", JOB, true]);
+  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261227b", JOB, true]);
   for (let i = 0; i < 100; i++) p.doc.fire("visibilitychange");
   assert.ok(p.told.length <= 20, String(p.told.length));
   assert.ok(!/secret|秘密|youtu|abcdefghijk/.test(JSON.stringify(p.told)));
@@ -392,4 +393,51 @@ test("sync reports the player's current speed", async () => {
   p.video.playbackRate = 1.5;
   await p.run(2);
   assert.equal(p.syncs.at(-1).speed, 1.5);
+});
+
+test("cold open uses the saved neural voice, including while buffering", async () => {
+  for (const voice of ["taiwan_f", "taiwan_m"]) {
+    const p = await phone({ hash: "#v=" + VIDEO, prefs: { voice } });
+    assert.equal(JSON.parse(p.posts[0].body).voice, voice);
+    assert.equal(p.get("player-voice").value, voice);
+    assert.ok(p.syncs.every(s => !s.playing && !s.voice));
+  }
+});
+
+test("a manual voice choice during fallback syncs immediately without reloading the video", async () => {
+  for (const [id, voice] of [["player-voice", "taiwan_f"], ["stage-voice", "taiwan_m"]]) {
+    const p = await playing({ prefs: { voice: "taiwan_f" } });
+    p.voiceStatus = { voice: "taiwan_f", synthesis_voice: "meijia", voice_note: "catching_up" };
+    await p.run(2);
+    assert.equal(p.get(id).value, "meijia");
+    assert.match(p.get("note").textContent, /美佳/);
+    assert.equal(JSON.parse(localStorage.getItem("prefs")).voice, "taiwan_f");
+    const before = p.syncs.length;
+    p.voiceStatus = { voice, synthesis_voice: voice };
+    p.get(id).value = voice;
+    p.get(id).fire("change");
+    assert.equal(p.syncs.length, before + 1);
+    assert.equal(p.syncs.at(-1).voice, voice);
+    await p.run(12);
+    assert.equal(p.get("player-voice").value, voice);
+    assert.equal(p.get("stage-voice").value, voice);
+    assert.equal(JSON.parse(localStorage.getItem("prefs")).voice, voice);
+    assert.equal(p.video.loads.length, 0);
+    assert.doesNotMatch(p.get("note").textContent, /美佳/);
+  }
+});
+
+test("buffered fallback remains selectable after normal synthesis resumes", async () => {
+  const p = await playing();
+  p.voiceStatus = { voice: "taiwan_f", synthesis_voice: "taiwan_f", voice_note: "catching_up" };
+  await p.run(2);
+  assert.equal(p.get("player-voice").value, "meijia");
+  assert.match(p.get("stage-note").textContent, /美佳/);
+});
+
+test("a new video with a neural voice is audible after a captions-only choice", async () => {
+  const p = await phone({ hash: "", prefs: { voice: "off", voiceOn: false } });
+  p.get("voice").value = "taiwan_m";
+  p.get("voice").fire("change");
+  assert.equal(JSON.parse(localStorage.getItem("prefs")).voiceOn, true);
 });

@@ -248,6 +248,25 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(kind, job if kind == "partial" else job.priority) for kind, _, job in picked],
                          [("partial", "guess 0"), ("background", 0), ("partial", "guess 1"), ("background", 1)])
 
+    async def test_sync_pins_either_neural_voice_and_replaces_buffered_meijia(self):
+        await self.sign_in(self.http, tier="owner")
+        job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]
+        path = f"/api/v1/theater/jobs/{job}/sync"
+        j = self.g.jobs[job]
+        for bad in ("missing", True, [], None):
+            self.assertEqual((await self.http.post(path, json={"voice": bad})).status, 400)
+        await self.b.until(lambda: any(c.seconds for c in j.timeline.cues))
+        for voice in ("taiwan_f", "taiwan_m"):
+            await self.http.post(path, json={"voice": "meijia"})
+            await self.b.until(lambda: any(c.seconds for c in j.timeline.cues))
+            rev = j.timeline.rev
+            result = await (await self.http.post(path, json={"voice": voice, "since": rev})).json()
+            self.assertEqual((result["voice"], result["synthesis_voice"], result["voice_note"]), (voice, voice, ""))
+            self.assertTrue(result["cues"])
+            self.assertFalse(any(c["voice"] for c in result["cues"]))
+            await self.b.until(lambda: any(c.seconds for c in j.timeline.cues))
+            self.assertEqual(self.b.engine.voice, voice)
+
     async def test_sync_validates_speed_and_defaults_to_normal(self):
         await self.sign_in(self.http, tier="owner")
         job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]
