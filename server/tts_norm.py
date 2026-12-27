@@ -127,7 +127,7 @@ def _say(m: re.Match) -> str:
 
 _CLOCK = re.compile(r"(?<![A-Za-z0-9:/])(0?[1-9]|1\d|2[0-3]):([0-5]\d)"
                     r"(?=(?:[AP]M)?(?![A-Za-z0-9:/]))(\s*分)?", re.I)
-_CLOCK_BEFORE = re.compile(r"(?:上午|下午|早上|晚上|凌晨|中午|今天|明天|^到|^至|^從)(?:\s*\d{1,2}:\d\d\s*[-–—~到至])?$")
+_CLOCK_BEFORE = re.compile(r"(?:上午|下午|早上|晚上|凌晨|中午|今天|明天|(?<![說講讀唸念跑達])到|至|從)(?:\s*\d{1,2}:\d\d\s*[-–—~到至])?$")
 _CLOCK_AFTER = re.compile(r"\s*(?:[AP]M(?![A-Za-z0-9])|開始|開會|起飛|截止)", re.I)
 _FRACTION = re.compile(r"(?<![A-Za-z0-9./])([1-9]\d?)/([1-9]\d?)(?![A-Za-z0-9/日月號]|\s*(?:上映|開始|截止|當天))")
 
