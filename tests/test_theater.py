@@ -214,6 +214,23 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(j.ready_until, 40)       # 30 s ahead and no further
         self.assertGreater(j.ready_until, 6)
 
+    async def test_summary_fills_past_and_future_holes_without_moving_the_player(self):
+        for creator in (False, True):
+            with self.subTest(creator=creator):
+                lines = [theater.subtitles.Line(t + 1, t + 3, f"Line {t}.") for t in range(0, 120, 3)]
+                with mock.patch.object(theater.subtitles, "load", return_value=lines if creator else []):
+                    j = self.job(talk(40), voice="off")
+                    await self.b.until(lambda: j.ready_until >= 30)
+                    j.sync(64, False, seek=True)
+                    await self.b.until(lambda: j.ready_until >= 94)
+                    self.assertEqual(len(j.timeline.covered), 2)
+                    j.request_transcript()
+                    await self.b.until(lambda: j.timeline.gap(0) >= j.media.duration)
+                    self.assertEqual(j.position, 64)
+                    self.assertFalse(j.playing)
+                    self.assertEqual([round(c.start) for c in j.timeline.cues], list(range(1, 120, 3)))
+                    self.assertEqual(j.timeline.covered, [(0, j.media.duration)])
+
     async def test_a_jump_is_followed_and_nothing_is_read_twice(self):
         j = self.job(talk(100))
         await self.b.until(lambda: j.ready_until >= 30)

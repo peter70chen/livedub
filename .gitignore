@@ -12,3 +12,5 @@ fixtures/audio/
 *.pem
 *.zip
 *.app/
+
+/config.local.json

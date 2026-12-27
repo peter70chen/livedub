@@ -1,4 +1,4 @@
-import { RECENT, Reporter, Keeper, recoverable, version, captionAt, clock, forget, indexAt, merge, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261227c";
+import { RECENT, Reporter, Keeper, recoverable, version, captionAt, clock, forget, indexAt, merge, place, preparing, recall, remember, toLoad, pipOffered } from "./sync.js?v=20261227d";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), body = document.body;
@@ -324,6 +324,88 @@ function filter() {
 }
 $("find").addEventListener("input", filter);
 
+// -- summary of the server's entire transcript, independent of search and the local cue revision ---------------------
+const summary = $("summary"), progress = $("summary-progress"), feedback = $("summary-feedback");
+let summaryVisit = 0, noteReady = null;
+
+async function summarize(partial = false, refresh = false) {
+  const visit = ++summaryVisit, mine = job;
+  const active = () => visit === summaryVisit && summary.open && job === mine;
+  noteReady = null;
+  $("summary-partial").hidden = $("summary-actions").hidden = true;
+  $("summary-text").textContent = feedback.textContent = "";
+  $("summary-status").textContent = "正在確認逐字稿完整度…";
+  progress.hidden = false;
+  progress.removeAttribute("value");
+  let token;
+  try {
+    while (active()) {
+      const result = await api(`theater/jobs/${mine}/summary`, { wait_complete: true, partial, refresh, token }, "POST", limited(15000));
+      if (!active()) return;
+      if (result.state === "ready") {
+        noteReady = result;
+        progress.hidden = $("summary-partial").hidden = true;
+        $("summary-status").textContent = result.partial
+          ? `僅總結已完成的部分逐字稿（${result.percent}%）` : "Gemini · 完整逐字稿";
+        $("summary-text").textContent = result.summary;
+        $("summary-actions").hidden = $("export-obsidian").disabled = false;
+        return;
+      }
+      if (result.state === "waiting") {
+        progress.value = result.percent;
+        $("summary-partial").hidden = !result.has_cues;
+        $("summary-status").textContent = result.blocked || `目前已完成 ${result.percent}% 逐字稿，為確保使用完整逐字稿總結，正在加速補齊剩餘字幕…`;
+        if (result.blocked) return;
+      } else {
+        token = result.token;
+        $("summary-partial").hidden = true;
+        progress.removeAttribute("value");
+        $("summary-status").textContent = result.state === "busy" ? "正在等待上一份總結完成…"
+          : partial ? "Gemini 正在整理部分逐字稿…" : "逐字稿已完成 100%，Gemini 正在整理完整內容…";
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+  } catch (e) {
+    if (!active()) return;
+    progress.hidden = $("summary-partial").hidden = true;
+    $("summary-status").textContent = e.status ? MESSAGES[e.message] || e.message : "無法連線，請稍後再試。";
+  }
+}
+$("summarize").addEventListener("click", () => { summary.showModal(); summarize(); });
+$("summary-close").addEventListener("click", () => summary.close());
+summary.addEventListener("close", () => { summaryVisit++; noteReady = null; });
+$("summary-partial").addEventListener("click", () => summarize(true));
+$("summary-refresh").addEventListener("click", () => summarize(false, true));
+$("export-obsidian").addEventListener("click", async () => {
+  const note = noteReady;
+  $("export-obsidian").disabled = true;
+  feedback.textContent = "正在匯入…";
+  try {
+    const reply = await api(`theater/jobs/${job}/export-obsidian`, { id: note.id, partial: note.partial }, "POST", limited(15000));
+    if (note === noteReady) feedback.textContent = "已匯入 Obsidian：" + reply.path;
+  } catch (e) {
+    if (note === noteReady) feedback.textContent = e.status ? MESSAGES[e.message] || e.message : "匯入失敗，請重試或下載 Markdown。";
+  } finally {
+    if (note === noteReady) $("export-obsidian").disabled = false;
+  }
+});
+$("copy-markdown").addEventListener("click", async () => {
+  const note = noteReady;
+  try {
+    await navigator.clipboard.writeText(note.markdown);
+    if (note === noteReady) feedback.textContent = "已複製 Markdown";
+  } catch {
+    if (note === noteReady) feedback.textContent = "無法存取剪貼簿，請下載 Markdown。";
+  }
+});
+$("download-markdown").addEventListener("click", () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([noteReady.markdown], { type: "text/markdown;charset=utf-8" }));
+  link.download = noteReady.filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+
 // -- the video on the server ---------------------------------------------------------------------------------------
 let quality = "";
 const reporter = new Reporter();
@@ -334,7 +416,7 @@ let visit = 0, revived = 0;            // changes with every video that is opene
 let ours = false;                      // the next "pause" is not the viewer's
 let starting = false;                  // the first picture has not been seen yet
 let arriving = 0;                      // when data for the video last came
-let dragging = false, seekPending = null, seekWait = null;
+let dragging = false, seekPending = null, seekWait = null, seekDeadline = 0;
 const where = () => seekWait ?? comeback?.at ?? (video.currentTime || 0);
 const moving = () => wanted && !keeper.needsTap && Boolean(seekWait !== null || comeback || !video.paused || keeper.busy);      // or will be, by itself
 
@@ -410,6 +492,7 @@ function seekTo(t) {
   keeper.reset();
   seekPending = t;
   seekWait = ready ? null : t;
+  seekDeadline = Date.now() + 35000;
   if (!ready) halt();
   if (comeback) comeback.at = t; else video.currentTime = t;
   $("seek").value = t;
@@ -426,10 +509,11 @@ function seekTo(t) {
 // Fetch the first matching WAV while paused so that the start of the sentence is audible.
 function finishSeek() {
   const t = seekWait;
-  if (seekPending !== null || pendingVoice || comeback) return;
-  const dubOn = prefs.voiceOn && info.voice !== "off";
+  const expired = Date.now() >= seekDeadline;
+  const dubOn = !expired && prefs.voiceOn && info.voice !== "off";
   const translated = info.ready_until >= Math.min(t + 4, info.duration - 0.05);
-  if (!translated || (dubOn && info.seek_ready === false)) return;
+  if (!expired && (seekPending !== null || comeback || !translated)) return;
+  if (dubOn && (pendingVoice || info.seek_ready === false)) return;
   if (dubOn && info.seek_voice != null && ctx) {
     const c = cues.find(c => c.id === info.seek_voice);
     if (!c?.voice || !matchesVoice(c)) return;
@@ -437,7 +521,12 @@ function finishSeek() {
     if (!(sounds.get(soundKey(c)) instanceof AudioBuffer)) return;
   }
   seekWait = null;
-  if (Math.abs(video.currentTime - t) > 0.1) video.currentTime = t;
+  // Stop waiting for synthesis or the WAV. Let normal playback recovery take over even if sync stalled.
+  if (expired) {
+    seekPending = null;
+    keeper.gaveUp = !translated;
+  }
+  if (!comeback && Math.abs(video.currentTime - t) > 0.1) video.currentTime = t;
   wait("");
   if (begun && wanted) {
     keeper.resume(t, Date.now());
@@ -531,6 +620,7 @@ async function revive(code) {
   keeper.reset();
   reporter.cancel();
   comeback = { at: back, load: 0 };
+  summary.close();
   job = null;                          // the interval leaves everything alone until there is a new one
   loads++;
   halt();
@@ -619,6 +709,7 @@ function failed(code) {
 }
 
 function leave() {
+  summary.close();
   visit++;
   reporter.cancel();
   dragging = false;
@@ -817,7 +908,7 @@ pip.addEventListener("click", () => {          // nothing is awaited first: Safa
 // events do not, so they keep the voice and the captions on time.
 video.addEventListener("timeupdate", () => { if (job && document.hidden) tick(); });
 addEventListener("keydown", e => {
-  if (!job || e.target.matches("input, select, button") || $("help").open) return;
+  if (!job || e.target.matches("input, select, button") || $("help").open || summary.open) return;
   if (e.key === " ") { e.preventDefault(); toggle(); }
   if (e.key === "ArrowLeft") seekTo(where() - 5);
   if (e.key === "ArrowRight") seekTo(where() + 5);
@@ -948,7 +1039,7 @@ $("key").addEventListener("click", async () => {
 
 // -- notifications, and arriving from one ----------------------------------------------------------------------------
 const worker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("/theater/sw.js?v=20261227c", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
+  ? navigator.serviceWorker.register("/theater/sw.js?v=20261227d", { scope: "/theater" }).catch(() => null) : Promise.resolve(null);
 const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));

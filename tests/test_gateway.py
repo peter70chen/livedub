@@ -215,6 +215,19 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.other.get(f"/api/v1/theater/jobs/{job}{path}")).status, 404)
         self.assertEqual((await self.http.post("/api/v1/theater/jobs", json={"url": "https://example.com/a"})).status, 403)
 
+    async def test_summary_and_export_require_the_viewers_job(self):
+        await self.sign_in(self.http, tier="owner")
+        job = (await (await self.http.post("/api/v1/theater/jobs", json={"url": URL})).json())["id"]
+        path = f"/api/v1/theater/jobs/{job}/"
+        with mock.patch("server.summary.summarize") as summarize, mock.patch("server.summary.export") as export:
+            for status in (401, 404):
+                for action in ("summary", "export-obsidian"):
+                    self.assertEqual((await self.other.post(path + action, json={})).status, status)
+                if status == 401:
+                    await self.sign_in(self.other)
+            summarize.assert_not_called()
+            export.assert_not_called()
+
     async def test_watching_owner_leaves_guests_without_voice(self):
         await self.sign_in(self.http, tier="owner")
         await self.sign_in(self.other)
@@ -336,8 +349,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_version_is_the_one_of_the_page(self):
         build = (await (await self.http.get("/api/v1/theater/version")).json())["build"]
         page = await (await self.http.get("/theater")).text()
-        for name, text in (("page", page), ("app.js", await (await self.http.get("/theater/app.js")).text())):
-            self.assertEqual(set(re.findall(r"\?v=(\w+)", text)), {build}, name)      # and the service worker's address
+        versions = []
+        for name in ("index.html", "app.js", "sw.js", "manifest.json"):
+            text = page if name == "index.html" else await (await self.http.get("/theater/" + name)).text()
+            versions.extend(re.findall(r"\?v=(\w+)", text))
+        self.assertEqual(versions, [build] * 12)
         self.assertIn('id="open-submit"', page)
 
     async def test_missing_programs_are_named(self):

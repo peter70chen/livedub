@@ -508,6 +508,10 @@ class Job:
         self.dormant = False
         self.saved = now
         self.track = []
+        self.fill_until = 0.0
+        self.summary_task = None
+        self.summary_token = None
+        self.summary_partial = False
         self.topic = Topic()
         self.heard: list[str] = []
         self.wake = asyncio.Event()
@@ -629,9 +633,10 @@ class Job:
         self.worker.report("theater_failed", error=code, at=round(self.position))
 
     async def close(self, preserve=False) -> None:
-        for t in self.tasks:
+        tasks = [*self.tasks, self.summary_task] if self.summary_task else self.tasks
+        for t in tasks:
             t.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         if preserve and self.state != "error" and self.timeline.covered:
             if not self.dormant:
                 self.checkpoint()
@@ -690,6 +695,24 @@ class Job:
     @property
     def ready_until(self) -> float:
         return self.timeline.gap(self.position)
+
+    def request_transcript(self) -> None:
+        # Renewed by the open modal. Stop expensive backfill if the viewer leaves.
+        if self.dormant:
+            self.start()
+        self.synced = self.played = self.clock()
+        self.fill_until = self.synced + 15
+        self.wake.set()
+
+    def _read_window(self) -> tuple[float, float]:
+        """Keep playback buffered first, then read every hole, even behind the viewer."""
+        end = self.media.duration or float("inf")
+        at = self._read_at()
+        if self.media.duration and self.clock() < self.fill_until:
+            if at >= min(end, self.position + AHEAD):
+                at = self.timeline.gap(0)
+            return at, end
+        return at, min(end if self.track else end - 0.05, self.position + AHEAD)
 
     def _read_at(self) -> float:
         if self.seek_start is not None:
@@ -854,9 +877,9 @@ class Job:
         """Use the creator's times directly, including on seeks across long silences."""
         run = None
         while True:
-            at = self._read_at()
+            at, horizon = self._read_window()
             self._beat()
-            if not self.open or at >= min(self.media.duration, self.position + AHEAD):
+            if not self.open or at >= horizon:
                 await self._pause()
                 continue
             if run is None or run.done != at:
@@ -864,7 +887,7 @@ class Job:
             limit = min(self.timeline.limit(at), self.media.duration)
             i = bisect.bisect_right(self.track, at, key=lambda line: line.end)
             line = self.track[i] if i < len(self.track) else None
-            if line is None or line.start >= min(limit, self.position + AHEAD):
+            if line is None or line.start >= min(limit, horizon):
                 self.timeline.cover(at, min(limit, line.start if line else limit))
                 self.checkpoint()
             else:
@@ -879,8 +902,8 @@ class Job:
         run, idle = None, self.clock()
         try:
             while True:
-                at, end = self._read_at(), self.media.duration or float("inf")
-                if not self.open or at >= min(end - 0.05, self.position + AHEAD):
+                at, horizon = self._read_window()
+                if not self.open or at >= horizon:
                     if run and (not self.open or self.clock() - idle > PARK):
                         old, run = run, None
                         await old.decoder.close()

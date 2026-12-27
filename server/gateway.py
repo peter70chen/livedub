@@ -19,7 +19,7 @@ from urllib.parse import quote, urlsplit
 import aiohttp
 from aiohttp import web
 
-from . import wire
+from . import summary, wire
 from .invites import GUEST, OWNER, Invite, InviteStore, Refused
 from .scheduler import MAX_VOICE
 from .theater import LANGUAGES, VIDEO_ID, Job, TheaterError, YouTube, missing_tools, video_id
@@ -209,6 +209,7 @@ class Gateway:
             web.post("/api/v1/cast", self.submit_cast), web.get("/api/v1/cast", self.latest_cast),
             web.post("/api/v1/theater/telemetry", self.telemetry), web.get("/api/v1/theater/version", self.version),
             web.post("/api/v1/theater/jobs", self.submit), web.get(job, self.status), web.delete(job, self.delete),
+            web.post(job + "/summary", self.summary), web.post(job + "/export-obsidian", self.export_obsidian),
             web.post(job + "/sync", self.sync), web.get(job + "/cues.json", self.cues), web.get(job + "/captions.vtt", self.vtt),
             web.get(job + "/video", self.video), web.get(job + "/audio/{cue:[0-9]+}.wav", self.audio),
             web.get("/ws/translate", self.translate),
@@ -229,6 +230,8 @@ class Gateway:
             return refuse(403, "wrong_origin")
         try:
             response = await handler(request)
+        except summary.SummaryError as exc:
+            response = refuse(exc.status, str(exc))
         except Refused as exc:
             wait = {"Retry-After": str(int(exc.retry_after) + 1)} if exc.retry_after else {}
             response = refuse(429 if exc.retry_after else 403, str(exc), retry_after_ms=int(exc.retry_after * 1000))
@@ -456,6 +459,19 @@ class Gateway:
         if not job.guest and job.watched and not was:
             self.worker.preempt_guests()
         return web.json_response(job.status(int(body.get("since") or 0)))
+
+    async def summary(self, request: web.Request) -> web.Response:
+        body = await self._body(request)
+        job = self._job(request)
+        if job.guest and not job.open and job.state != "error":
+            self._admit(self._invite(request))
+        result = summary.summarize(self.root, job, body)
+        return web.json_response(result, status=200 if result["state"] == "ready" else 202)
+
+    async def export_obsidian(self, request: web.Request) -> web.Response:
+        body = await self._body(request)
+        result = await asyncio.to_thread(summary.export, self.root, self._job(request), body)
+        return web.json_response(result)
 
     async def version(self, request: web.Request) -> web.Response:
         """Of the page this server gives out; the page itself shows the one it is running."""

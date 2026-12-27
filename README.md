@@ -8,7 +8,7 @@ Speech recognition, translation and dubbing run locally on Apple Silicon with [M
 
 ## Why LiveDub
 
-- **Local models.** No cloud AI API, no API keys, no subscription.
+- **Local models.** Translation and dubbing require no cloud AI API, API key or subscription.
 - **Made for listening.** The original sound is lowered while a Taiwan-accented voice speaks the translation.
 - **Works with YouTube as it is.** No YouTube account or browser cookies needed.
 - **One Mac serves your devices.** Watch on that Mac, another Mac or an iPhone, and invite a friend if you like.
@@ -152,10 +152,20 @@ The stages overlap: recognition runs while someone is speaking, and the voice st
 | `scripts/` | `ytt`, app builds, tunnels, tests |
 | `protocol/v1/` | [Wire protocol](protocol/v1/PROTOCOL.md) |
 
+## Optional Gemini summaries and Obsidian export
+
+Press 「總結」 beside transcript search. Theater fills any remaining gaps, including skipped sections, before sending the title and timestamped transcript to the configured Gemini command. Only 「只就目前已完成部分總結」 opts into a partial summary. The two summaries are cached separately with the job. You can copy or download Markdown without a vault.
+
+Set `gemini_cmd` in `<root>/config.local.json` under the server's `--root`, outside `src/`. Supply an argument array for a trusted, authenticated, text-only command that reads the whole prompt from stdin and writes the summary to stdout within 180 seconds. Disable tools and file access in the command. Use a model with enough context for the entire video.
+
+To enable 「匯入 Obsidian」, set `obsidian_dir` to a writable export directory and optionally set `obsidian_subfolder` to a relative folder. Each paired viewer can summarize and export their own jobs to this shared destination. Re-export replaces a matching LiveDub note. Exported files survive job deletion.
+
+`LIVEDUB_GEMINI_CMD`, `LIVEDUB_OBSIDIAN_DIR` and `LIVEDUB_OBSIDIAN_SUBFOLDER` override the corresponding settings. A command can also be a quoted command string. LiveDub splits arguments without running a shell.
+
 ## Privacy and security
 
-- **Inference is local.** Audio and captions go only between your host and the devices watching. Live audio and captions are not saved.
-- **What uses the network:** model downloads, YouTube itself, and the tunnel you choose, if any.
+- **Local playback.** Audio and captions stay between the host and viewing devices unless you request a Gemini summary. Live audio and captions are not saved.
+- **What uses the network:** model downloads, YouTube, optional tunnels and the optional Gemini command.
 - **Theater cache.** The host saves video, metadata, dubbing, captions and progress under `run/theater/` so playback can resume after a restart. Deleting a job removes its files. Idle jobs expire after 30 minutes, with cleanup on startup if the host was offline.
 - **Watch history** is stored per browser and never sent to the server.
 - **Invite only.** The server keeps only SHA-256 hashes of invite codes and device tokens. Browser tokens are in `HttpOnly`, `SameSite=Strict` cookies, and failed attempts are rate limited.

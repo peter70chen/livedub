@@ -131,7 +131,7 @@ async function phone({ hash = "#job=" + JOB, prefs = {} } = {}) {
   p.toggle = () => get("toggle").click();
   p.events = () => p.told.map(e => e.event);
   p.reports = () => p.syncs.at(-1).playing;
-  await import(`../web/theater/app.js?v=20261227c&phone=${opened}`);
+  await import(`../web/theater/app.js?v=20261227d&phone=${opened}`);
   await p.run(3);
   return p;
 }
@@ -384,12 +384,12 @@ test("the button that opens a video is the one that waits, and not for ever", as
 
 test("a report holds states and numbers only, and there are never many", async () => {
   const p = await playing();
-  assert.equal(p.get("build").textContent, "20261227c");
+  assert.equal(p.get("build").textContent, "20261227d");
   p.ready = () => 5.2;
   await p.run(3);
   assert.deepEqual(Object.keys(p.told[0]).sort(), ["audioState", "build", "event", "heldMs", "job", "keeper", "lead", "paused", "readyState",
     "readyUntil", "reloadCount", "t", "vis", "wantedPlaying"]);
-  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261227c", JOB, true]);
+  assert.deepEqual([p.told[0].event, p.told[0].build, p.told[0].job, p.told[0].wantedPlaying], ["hold_enter", "20261227d", JOB, true]);
   for (let i = 0; i < 100; i++) p.doc.fire("visibilitychange");
   assert.ok(p.told.length <= 20, String(p.told.length));
   assert.ok(!/secret|秘密|youtu|abcdefghijk/.test(JSON.stringify(p.told)));
@@ -576,4 +576,42 @@ test("a cancelled drag restores polling without seeking or changing the voice", 
   assert.ok(p.syncs.at(-1).position > 6 && p.syncs.at(-1).position < 10);
   assert.ok(Number(seek.value) < 10);
   assert.ok(p.syncs.every(s => s.seek_to == null && s.voice == null));
+});
+
+for (const stall of ["synthesis", "WAV", "sync"]) {
+  test(`a seek waiting for ${stall} resumes at 35 seconds`, async () => {
+    const p = await playing();
+    p.voiceStatus = { voice: "taiwan_f", synthesis_voice: "taiwan_f", seek_ready: stall === "WAV", seek_voice: 8,
+      covered: [[0, 45], [295, 340]], cues: [
+        { id: 8, start: 300, end: 304, zh: "字幕", voice: true, audio_voice: "taiwan_f", audio_rev: 1 },
+      ] };
+    p.offline = stall === "sync";
+    p.wav = () => new Promise(() => {});
+    p.get("seek").fire("change", { target: { value: "300" } });
+    await p.run(34.8);
+    assert.match(p.label(), /準備 5:00/);
+    assert.equal(p.video.paused, true);
+    await p.run(1);
+    assert.equal(p.video.paused, false);
+    assert.equal(p.label(), "");
+    assert.ok(p.video.at > 300);
+    assert.equal(p.video.plays, 1);
+    assert.deepEqual(p.heard, []);
+  });
+}
+
+test("a second seek renews the voice deadline and a manual pause is respected after expiry", async () => {
+  const p = await playing();
+  p.voiceStatus = { voice: "taiwan_f", seek_ready: false };
+  const jump = value => p.get("seek").fire("change", { target: { value } });
+  jump(300);
+  await p.run(30);
+  jump(350);
+  await p.run(10);
+  assert.match(p.label(), /準備 5:50/);
+  p.toggle();
+  await p.run(26);
+  assert.equal(p.video.paused, true);
+  assert.equal(p.video.plays, 0);
+  assert.equal(p.label(), "");
 });
