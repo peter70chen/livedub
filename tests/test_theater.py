@@ -347,11 +347,57 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(w.scheduler.rtf["meijia"]), 1)
         self.assertEqual(w.stats()["latency"]["theater_rtf_meijia"]["n"], 1)
         for now in range(14, 29):
-            j.sync(0, True, 2)
+            j.sync(0, True)
         self.assertTrue(j.light)
         now = 29
-        j.sync(0, True, 2)
+        j.sync(0, True)
         self.assertEqual(j.synthesis_voice, "taiwan_f")
+
+    async def test_sustained_overload_at_double_speed_switches_only_once(self):
+        now = 0
+        w = self.b.worker
+        media = FakeMedia(talk(1))
+        media.duration = 1260
+        j = Job(w, media, "j", "owner", "i", False, clock=lambda: now)
+        self.jobs.append(j)
+        for start in range(0, media.duration, 3):
+            j.timeline.add(start, start + 3, "line", "字")
+        j.timeline.cover(0, media.duration)
+        switches, budget = [], 0
+        for now in range(600):
+            before = j.synthesis_voice
+            j.sync(now * 2, True, 2)
+            if j.synthesis_voice != before:
+                switches.append((now, j.synthesis_voice))
+            # Dense three-second cues, with 80% of each wall second available for synthesis.
+            rtf = 0.04 if j.light else 0.55
+            budget = min(budget, 3 * rtf) + 0.8
+            while budget >= 3 * rtf and (cue := j._next_silent()):
+                budget -= 3 * rtf
+                j.timeline.voiced(cue, 3)
+                w.scheduler.record_rtf(j.synthesis_voice, rtf)
+        self.assertEqual(switches, [(5, "meijia")])
+
+    async def test_repeated_recovery_backs_off_until_seek_or_speed_change(self):
+        now = 0
+        j = Job(self.b.worker, FakeMedia(talk(30)), "j", "owner", "i", False, clock=lambda: now)
+        self.jobs.append(j)
+        j.timeline.cover(0, 90)
+        for delay, position, speed in [(15, 0, 1), (30, 0, 1), (60, 0, 1), (120, 0, 1),
+                                       (120, 0, 1), (15, 20, 1), (15, 20, 1.5)]:
+            cue = j.timeline.add(position, position + 3, "line", "字")
+            for _ in range(6):
+                now += 1
+                j.sync(position, True, speed)
+            self.assertTrue(j.light)
+            j.timeline.voiced(cue, 3)
+            for _ in range(delay):
+                now += 1
+                j.sync(position, True, speed)
+                self.assertTrue(j.light)
+            now += 1
+            j.sync(position, True, speed)
+            self.assertFalse(j.light)
 
     async def test_no_voice_is_made_for_what_is_over(self):
         j = Job(self.b.worker, FakeMedia(talk(1)), "j", "owner", "i", False, voice="kokoro")

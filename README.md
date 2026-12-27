@@ -28,7 +28,7 @@ It translates **into** Traditional Chinese (Taiwan) from English, Japanese, Kore
 Paste a YouTube link, or share it from the YouTube iOS app through a Shortcut. LiveDub reads up to 30 seconds ahead, so captions and voice **start with the original sentence**.
 
 - LiveDub uses creator-uploaded source-language WebVTT when available and falls back to speech recognition. Video metadata helps the translator choose Taiwan terminology.
-- If dubbing falls behind, new lines temporarily use the lighter 美佳 voice. LiveDub switches back once it has built up a buffer.
+- If dubbing falls behind, new lines temporarily use the lighter 美佳 voice. LiveDub waits for a buffer and checks whether the selected voice can keep up at the current speed before switching back.
 - Clear loading status, then a "ready, tap to play" button
 - Adjustable caption size and playback speed (`語速`, 0.75× to 2×); the dubbing follows
 - Searchable transcript, picture in picture, separate volumes for original and dubbing

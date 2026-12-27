@@ -50,6 +50,7 @@ NO_MEMORY = 90.0                     # the models have no room for that long: sa
 PARK = 30.0                          # a decoder nobody has read from for that long is closed; it holds a connection
 CATCH_UP = 4.0                       # a viewer this little ahead of the reader is not worth a new decoder
 GRACE, REAP = 0.3, 2.0               # seconds a program has to end by itself, and to be gone once it is killed
+RECOVERY_DWELL = 15                  # wall seconds of sustainable lead before trying the selected voice again
 VOICE_RATE = 24000
 MAKING, REST = 0.4, 0.35             # seconds of work per second of voice, at best; the page starts no voice with less left
 TUNING = Tuning(end_silence=0.32, soft_cap=6.0, hard_cap=10.0, soft_gap=0.2)     # there is time for whole sentences
@@ -472,6 +473,7 @@ class Job:
         self.speed = 1.0
         self.light = False
         self.switch_since = None
+        self.recovery_dwell = RECOVERY_DWELL
         self.light_failed = False
         self.dormant = False
         self.saved = now
@@ -600,7 +602,10 @@ class Job:
     def sync(self, position: float, playing: bool, speed: float = 1.0) -> None:
         """The page reports once a second, and at once after a jump."""
         now = self.clock()
-        if now - self.synced > 3 or abs(position - self.position) > 7 or speed != self.speed:
+        changed = abs(position - self.position) > 7 or speed != self.speed
+        if changed:
+            self.recovery_dwell = RECOVERY_DWELL
+        if changed or now - self.synced > 3:
             self.switch_since = None
         self.synced, self.speed = now, speed
         if self.dormant:
@@ -663,15 +668,20 @@ class Job:
                         and not c.caption_only and c.tries < 3), None)
         lead = (min(self.ready_until, pending.start) if pending else self.ready_until) - self.position
         samples = self.worker.scheduler.recent_rtf(self.voice)[-5:]
-        slow = len(samples) >= 3 and sum(samples) / len(samples) * self.speed >= 0.8
+        load = sum(samples) / len(samples) * self.speed if samples else 0
+        slow = len(samples) >= 3 and load >= 0.8
         # Leave headroom for captions. Require a real backlog, even at high playback speeds.
         pressure = pending is not None and lead / self.speed < (9 if slow else 2)
-        recovered = lead >= 20 or (pending is None and self.ready_until >= (self.media.duration or float("inf")))
+        # A buffer built by the light voice says nothing about the selected voice's throughput.
+        finished = pending is None and self.ready_until >= (self.media.duration or float("inf"))
+        recovered = load < 0.7 and (lead >= 20 or finished)
         if not (recovered if self.light else pressure):
             self.switch_since = None
         elif self.switch_since is None:
             self.switch_since = self.synced
-        elif self.synced - self.switch_since >= (15 if self.light else 5):
+        elif self.synced - self.switch_since >= (self.recovery_dwell if self.light else 5):
+            if self.light:
+                self.recovery_dwell = min(120, 2 * self.recovery_dwell)
             self.light = not self.light
             self.switch_since = None
             self.worker.report("theater_voice_switch", voice=self.synthesis_voice, speed=self.speed)
