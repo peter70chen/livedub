@@ -48,8 +48,14 @@ def test_adopt_and_resume_without_retranslating(tmp_path, graceful):
             (folder / "cues.json.tmp").write_bytes(b"{")
             job._voice_file(cue.id).write_bytes(b"short")
         fresh = Gateway(bench.worker, tmp_path, {"gateway_port": 0})
-        await fresh.start()
+
+        async def listen(site):
+            assert job.id in fresh.jobs
+            await Gateway._listen(site)
+
         try:
+            with patch.object(fresh, "_listen", listen):
+                await fresh.start()
             adopted = fresh.jobs[job.id]
             assert adopted.guest and not adopted.open and adopted.owner == job.invite
             assert adopted.media.file == folder / "video.mp4"
@@ -77,7 +83,7 @@ def test_adopt_and_resume_without_retranslating(tmp_path, graceful):
     asyncio.run(restart())
 
 
-@pytest.mark.parametrize("problem", ["stale", "revoked", "corrupt", "bad_revision"])
+@pytest.mark.parametrize("problem", ["stale", "revoked", "corrupt", "nested", "bad_revision"])
 def test_ineligible_cache_is_pruned(tmp_path, problem):
     async def restart():
         bench = Bench()
@@ -92,6 +98,8 @@ def test_ineligible_cache_is_pruned(tmp_path, problem):
             g.store.revoke(job.invite)
         elif problem == "corrupt":
             path.write_text("{")
+        elif problem == "nested":
+            path.write_text("[" * 10000 + "]" * 10000)
         else:
             path.write_text(json.dumps({**json.loads(path.read_text()), "rev": -1}))
         fresh = Gateway(bench.worker, tmp_path, {"gateway_port": 0})

@@ -118,6 +118,7 @@ class Gateway:
     async def start(self) -> None:
         sock = self.root / "run/gateway.sock"
         sock.unlink(missing_ok=True)
+        self._adopt()
         for app, site in ((self.app(), lambda r: web.TCPSite(r, "127.0.0.1", self.port)),
                           (self.admin_app(), lambda r: web.UnixSite(r, str(sock)))):
             # No access log: addresses hold video ids. A paused player takes no more of its video, and aiohttp waits for
@@ -126,7 +127,6 @@ class Gateway:
             await runner.setup()
             self.runners.append(runner)
             await self._listen(lambda: site(runner))
-        self._adopt()
         sock.chmod(0o600)                        # and run/ itself is 0700
 
     def _adopt(self) -> None:
@@ -150,7 +150,7 @@ class Gateway:
                 job = Job(self.worker, media, folder.name, self._key(invite), invite.id, invite.tier == GUEST,
                           data["source"], data["voice"], charge=lambda seconds, key=invite.id: self.charge(key, seconds))
                 job.restore(data, age)
-            except (ValueError, TypeError, AttributeError, KeyError, OSError, OverflowError, TheaterError):
+            except (ValueError, TypeError, AttributeError, KeyError, OSError, OverflowError, RecursionError, TheaterError):
                 shutil.rmtree(folder, ignore_errors=True)
                 continue
             self.jobs[job.id] = job
